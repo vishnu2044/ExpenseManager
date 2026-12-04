@@ -1,0 +1,8 @@
+{
+  "appId": "com.expensetracker.app",
+  "appName": "ExpenseTracker",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

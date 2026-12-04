@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/quickaddsheet.tsx","./src/components/transactionrow.tsx","./src/screens/categoriesscreen.tsx","./src/screens/dashboardscreen.tsx","./src/screens/transactionsscreen.tsx","./src/services/api.ts","./src/types/index.ts","./src/utils/format.ts","./src/utils/icons.tsx"],"version":"5.9.3"}

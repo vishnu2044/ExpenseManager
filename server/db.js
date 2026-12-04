@@ -1,0 +1,91 @@
+import dns from 'node:dns';
+import dotenv from 'dotenv';
+import pg from 'pg';
+
+// Prefer IPv4 DNS results so pg does not hang on dual-stack/IPv6 routes to Neon
+dns.setDefaultResultOrder('ipv4first');
+
+dotenv.config({ path: new URL('./.env', import.meta.url) });
+
+const { Pool } = pg;
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL is not set in server/.env');
+}
+
+export const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: {
+    rejectUnauthorized: false,
+  },
+});
+
+const DEFAULT_CATEGORIES = [
+  // Expense defaults
+  { name: 'Food', type: 'expense', icon: 'utensils', color: '#f97316' },
+  { name: 'Fuel', type: 'expense', icon: 'fuel', color: '#ef4444' },
+  { name: 'Groceries', type: 'expense', icon: 'shopping-basket', color: '#22c55e' },
+  { name: 'Bills', type: 'expense', icon: 'receipt', color: '#eab308' },
+  { name: 'Shopping', type: 'expense', icon: 'shopping-bag', color: '#a855f7' },
+  { name: 'Travel', type: 'expense', icon: 'car', color: '#06b6d4' },
+  { name: 'Health', type: 'expense', icon: 'heart-pulse', color: '#ec4899' },
+  { name: 'Entertainment', type: 'expense', icon: 'film', color: '#6366f1' },
+  { name: 'Other', type: 'expense', icon: 'circle-dot', color: '#64748b' },
+  // Income defaults
+  { name: 'Salary', type: 'income', icon: 'briefcase', color: '#10b981' },
+  { name: 'Freelance', type: 'income', icon: 'laptop', color: '#3b82f6' },
+  { name: 'Investment', type: 'income', icon: 'trending-up', color: '#8b5cf6' },
+  { name: 'Gift', type: 'income', icon: 'gift', color: '#ec4899' },
+  { name: 'Other', type: 'income', icon: 'circle-dot', color: '#64748b' },
+];
+
+export async function initDb() {
+  const client = await pool.connect();
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS categories (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        icon TEXT NOT NULL DEFAULT 'circle-dot',
+        color TEXT NOT NULL DEFAULT '#64748b',
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (name, type)
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS transactions (
+        id SERIAL PRIMARY KEY,
+        type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+        date DATE NOT NULL,
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        payment_mode TEXT NOT NULL CHECK (payment_mode IN ('upi', 'cash', 'card', 'net_banking')),
+        note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions (date DESC, id DESC);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions (category_id);
+    `);
+
+    for (const cat of DEFAULT_CATEGORIES) {
+      await client.query(
+        `INSERT INTO categories (name, type, icon, color, is_default)
+         VALUES ($1, $2, $3, $4, TRUE)
+         ON CONFLICT (name, type) DO NOTHING`,
+        [cat.name, cat.type, cat.icon, cat.color]
+      );
+    }
+  } finally {
+    client.release();
+  }
+}
