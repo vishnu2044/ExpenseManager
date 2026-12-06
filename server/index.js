@@ -11,6 +11,22 @@ const PORT = Number(process.env.PORT) || 3001;
 app.use(cors());
 app.use(express.json());
 
+let dbInitPromise = null;
+app.use(async (_req, _res, next) => {
+  try {
+    if (!dbInitPromise) {
+      dbInitPromise = initDb().catch((err) => {
+        dbInitPromise = null;
+        throw err;
+      });
+    }
+    await dbInitPromise;
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 const VALID_TYPES = new Set(['income', 'expense']);
 const VALID_MODES = new Set(['upi', 'cash', 'card', 'net_banking']);
 
@@ -426,13 +442,22 @@ app.delete('/api/transactions/:id', async (req, res) => {
   }
 });
 
-initDb()
-  .then(() => {
-    app.listen(PORT, () => {
-      console.log(`ExpenseTracker API listening on http://localhost:${PORT}`);
-    });
-  })
-  .catch((err) => {
-    console.error('Database initialization failed:', err);
-    process.exit(1);
-  });
+      app.use((err, _req, res, _next) => {
+        console.error('Unhandled API error:', err);
+        res.status(500).json({ error: err.message || 'Internal server error' });
+      });
+
+      if (!process.env.VERCEL) {
+        initDb()
+          .then(() => {
+            app.listen(PORT, () => {
+              console.log(`ExpenseTracker API listening on http://localhost:${PORT}`);
+            });
+          })
+          .catch((err) => {
+            console.error('Database initialization failed:', err);
+            process.exit(1);
+          });
+  }
+
+export default app;

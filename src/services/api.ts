@@ -20,20 +20,22 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
-    },
-    ...options,
-  });
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(body.error || 'Request failed', res.status, body);
-  }
-  return body as T;
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+    const res = await fetch(`${API_BASE_URL}${url}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options?.headers ?? {}),
+      },
+      ...options,
+    });
+
+    const body = await res.json().catch(() => ({}));
+    if(!res.ok) {
+      throw new ApiError(body.error || 'Request failed', res.status, body);
+}
+return body as T;
 }
 
 export const api = {
