@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
-import { initDb, pool } from './db.js';
+import { initDb, pool, seedDefaultCategoriesForUser } from './db.js';
 
 dotenv.config({ path: new URL('./.env', import.meta.url) });
 
@@ -29,6 +30,170 @@ app.use(async (_req, _res, next) => {
 
 const VALID_TYPES = new Set(['income', 'expense']);
 const VALID_MODES = new Set(['upi', 'cash', 'card', 'net_banking']);
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+function getAuthSecret() {
+  if (process.env.AUTH_SECRET) return process.env.AUTH_SECRET;
+  const fallback = process.env.DATABASE_URL || 'expense-tracker-dev-secret';
+  return crypto.createHash('sha256').update(fallback).digest('hex');
+}
+
+function normalizePhone(raw) {
+  const cleaned = String(raw ?? '').replace(/[\s()-]/g, '');
+  const hasPlus = cleaned.startsWith('+');
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) return null;
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function isValidPin(raw) {
+  return /^\d{4,6}$/.test(String(raw ?? ''));
+}
+
+function hashPin(pin, salt) {
+  return crypto.scryptSync(String(pin), salt, 64).toString('hex');
+}
+
+function verifyPin(pin, salt, expectedHex) {
+  const actual = Buffer.from(hashPin(pin, salt), 'hex');
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function signAuthToken(userId) {
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, exp: Date.now() + TOKEN_TTL_MS }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getAuthSecret())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAuthToken(token) {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getAuthSecret())
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!Number.isInteger(parsed.uid) || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed.uid;
+  } catch {
+    return null;
+  }
+}
+
+function mapUser(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    phone: row.phone,
+    monthlyBudgetPaise:
+      row.monthly_budget_paise !== null && row.monthly_budget_paise !== undefined
+        ? Number(row.monthly_budget_paise)
+        : null,
+    biometricEnabled: Boolean(row.biometric_enabled),
+    createdAt: row.created_at,
+  };
+}
+
+async function requireAuth(req, res, next) {
+  try {
+    const header = String(req.headers.authorization ?? '');
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const userId = verifyAuthToken(token);
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    if (rows.length === 0) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    }
+    req.user = rows[0];
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+function isValidIsoDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function isValidMonthKey(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}$/.test(value)) return false;
+  const [, m] = value.split('-').map(Number);
+  return m >= 1 && m <= 12;
+}
+
+function getPreviousMonthKey(yyyyMm) {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 2, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function parseTransactionPayload(body) {
+  const type = String(body?.type ?? '');
+  const amountPaise = Number(body?.amountPaise);
+  const date = String(body?.date ?? '');
+  const categoryId = Number(body?.categoryId);
+  const paymentMode = String(body?.paymentMode ?? '');
+  const note = String(body?.note ?? '').trim();
+
+  if (
+    !VALID_TYPES.has(type) ||
+    !Number.isInteger(amountPaise) ||
+    amountPaise <= 0 ||
+    !isValidIsoDate(date) ||
+    !Number.isInteger(categoryId) ||
+    categoryId <= 0 ||
+    !VALID_MODES.has(paymentMode)
+  ) {
+    return null;
+  }
+
+  return { type, amountPaise, date, categoryId, paymentMode, note };
+}
+
+async function validateCategoryForType(userId, categoryId, type) {
+  const { rows } = await pool.query(
+    'SELECT id, type FROM categories WHERE id = $1 AND user_id = $2',
+    [categoryId, userId]
+  );
+  if (rows.length === 0) return { status: 404, error: 'Category not found' };
+  if (rows[0].type !== type) {
+    return { status: 400, error: 'Category type does not match transaction type' };
+  }
+  return null;
+}
+
+async function fetchTransactionById(userId, id) {
+  const { rows } = await pool.query(
+    `SELECT t.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
+     FROM transactions t
+     JOIN categories c ON c.id = t.category_id
+     WHERE t.id = $1 AND t.user_id = $2`,
+    [id, userId]
+  );
+  return rows[0] ? mapTransaction(rows[0]) : null;
+}
 
 function mapCategory(row) {
   return {
@@ -70,14 +235,306 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 
+// Auth & Profiles
+app.post('/api/auth/register', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const name = String(req.body?.name ?? '').trim();
+    const phone = normalizePhone(req.body?.phone);
+    const pin = String(req.body?.pin ?? '');
+    const biometricEnabled = Boolean(req.body?.biometricEnabled);
+    const rawBudget = req.body?.monthlyBudgetPaise;
+    const monthlyBudgetPaise =
+      rawBudget === undefined || rawBudget === null || rawBudget === ''
+        ? null
+        : Number(rawBudget);
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: 'Name must be at least 2 characters' });
+    }
+    if (!phone) {
+      return res.status(400).json({ error: 'Enter a valid 10 to 15 digit mobile number' });
+    }
+    if (!isValidPin(pin)) {
+      return res.status(400).json({ error: 'PIN must be 4 to 6 digits' });
+    }
+    if (
+      monthlyBudgetPaise !== null &&
+      (!Number.isInteger(monthlyBudgetPaise) || monthlyBudgetPaise <= 0)
+    ) {
+      return res.status(400).json({ error: 'Monthly budget must be greater than zero' });
+    }
+
+    const existing = await client.query('SELECT id FROM users WHERE phone = $1', [phone]);
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'An account with this mobile number already exists' });
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const pinHash = hashPin(pin, salt);
+
+    await client.query('BEGIN');
+    const userCountRes = await client.query('SELECT COUNT(*)::int AS cnt FROM users');
+    const isFirstUser = userCountRes.rows[0].cnt === 0;
+
+    const insertRes = await client.query(
+      `INSERT INTO users (name, phone, pin_hash, pin_salt, monthly_budget_paise, biometric_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [name, phone, pinHash, salt, monthlyBudgetPaise, biometricEnabled]
+    );
+    const newUser = insertRes.rows[0];
+
+    if (isFirstUser) {
+      await client.query('UPDATE categories SET user_id = $1 WHERE user_id IS NULL', [newUser.id]);
+      await client.query('UPDATE transactions SET user_id = $1 WHERE user_id IS NULL', [newUser.id]);
+    }
+    await seedDefaultCategoriesForUser(client, newUser.id);
+    await client.query('COMMIT');
+
+    const token = signAuthToken(newUser.id);
+    res.status(201).json({ token, user: mapUser(newUser) });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'An account with this mobile number already exists' });
+    }
+    console.error('POST /api/auth/register error:', err);
+    res.status(500).json({ error: 'Failed to create profile' });
+  } finally {
+    client.release();
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const phone = normalizePhone(req.body?.phone);
+    const pin = String(req.body?.pin ?? '');
+    if (!phone || !isValidPin(pin)) {
+      return res.status(400).json({ error: 'Valid mobile number and 4–6 digit PIN are required' });
+    }
+
+    const { rows } = await pool.query('SELECT * FROM users WHERE phone = $1', [phone]);
+    if (rows.length === 0 || !verifyPin(pin, rows[0].pin_salt, rows[0].pin_hash)) {
+      return res.status(401).json({ error: 'Invalid mobile number or PIN' });
+    }
+
+    const user = rows[0];
+    const token = signAuthToken(user.id);
+    res.json({ token, user: mapUser(user) });
+  } catch (err) {
+    console.error('POST /api/auth/login error:', err);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({ user: mapUser(req.user) });
+});
+
+app.patch('/api/auth/profile', requireAuth, async (req, res) => {
+  try {
+    const updates = [];
+    const params = [];
+
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) {
+        return res.status(400).json({ error: 'Name must be at least 2 characters' });
+      }
+      params.push(name);
+      updates.push(`name = $${params.length}`);
+    }
+
+    if (req.body.monthlyBudgetPaise !== undefined) {
+      const raw = req.body.monthlyBudgetPaise;
+      const budget = raw === null || raw === '' ? null : Number(raw);
+      if (budget !== null && (!Number.isInteger(budget) || budget <= 0)) {
+        return res.status(400).json({ error: 'Monthly budget must be greater than zero' });
+      }
+      params.push(budget);
+      updates.push(`monthly_budget_paise = $${params.length}`);
+    }
+
+    if (req.body.biometricEnabled !== undefined) {
+      params.push(Boolean(req.body.biometricEnabled));
+      updates.push(`biometric_enabled = $${params.length}`);
+    }
+
+    if (req.body.newPin !== undefined) {
+      const currentPin = String(req.body.currentPin ?? '');
+      const newPin = String(req.body.newPin ?? '');
+      if (!verifyPin(currentPin, req.user.pin_salt, req.user.pin_hash)) {
+        return res.status(401).json({ error: 'Current PIN is incorrect' });
+      }
+      if (!isValidPin(newPin)) {
+        return res.status(400).json({ error: 'New PIN must be 4 to 6 digits' });
+      }
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = hashPin(newPin, newSalt);
+      params.push(newHash);
+      updates.push(`pin_hash = $${params.length}`);
+      params.push(newSalt);
+      updates.push(`pin_salt = $${params.length}`);
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ error: 'No fields to update' });
+    }
+
+    updates.push('updated_at = NOW()');
+    params.push(req.user.id);
+    const { rows } = await pool.query(
+      `UPDATE users SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      params
+    );
+
+    res.json({ user: mapUser(rows[0]) });
+  } catch (err) {
+    console.error('PATCH /api/auth/profile error:', err);
+    res.status(500).json({ error: 'Failed to update profile' });
+  }
+});
+
+// Smart Monthly Dashboard + Safe-to-Spend
+app.get('/api/dashboard', requireAuth, async (req, res) => {
+  try {
+    const todayParam = isValidIsoDate(String(req.query.today ?? ''))
+      ? String(req.query.today)
+      : new Date().toISOString().slice(0, 10);
+    const month = req.query.month ? String(req.query.month) : todayParam.slice(0, 7);
+    if (!isValidMonthKey(month)) {
+      return res.status(400).json({ error: 'Invalid month format (expected YYYY-MM)' });
+    }
+
+    const prevMonth = getPreviousMonthKey(month);
+    const [year, mon] = month.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+    const currentMonthKey = todayParam.slice(0, 7);
+    const todayDay = Number(todayParam.slice(8, 10));
+
+    let remainingDaysInMonth = 0;
+    if (month === currentMonthKey) {
+      remainingDaysInMonth = Math.max(1, daysInMonth - todayDay + 1);
+    } else if (month > currentMonthKey) {
+      remainingDaysInMonth = daysInMonth;
+    }
+
+    const [currSummaryRes, prevSummaryRes, dailyRes, recentRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS total_income,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS total_expense,
+           COUNT(*)::int AS count
+         FROM transactions
+         WHERE user_id = $1 AND TO_CHAR(date, 'YYYY-MM') = $2`,
+        [req.user.id, month]
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS total_income,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS total_expense,
+           COUNT(*)::int AS count
+         FROM transactions
+         WHERE user_id = $1 AND TO_CHAR(date, 'YYYY-MM') = $2`,
+        [req.user.id, prevMonth]
+      ),
+      pool.query(
+        `SELECT EXTRACT(DAY FROM date)::int AS day,
+                COALESCE(SUM(amount_paise), 0)::bigint AS expense_paise
+         FROM transactions
+         WHERE user_id = $1 AND type = 'expense' AND TO_CHAR(date, 'YYYY-MM') = $2
+         GROUP BY EXTRACT(DAY FROM date)
+         ORDER BY day ASC`,
+        [req.user.id, month]
+      ),
+      pool.query(
+        `SELECT t.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
+         FROM transactions t
+         JOIN categories c ON c.id = t.category_id
+         WHERE t.user_id = $1 AND TO_CHAR(t.date, 'YYYY-MM') = $2
+         ORDER BY t.date DESC, t.id DESC
+         LIMIT 8`,
+        [req.user.id, month]
+      ),
+    ]);
+
+    const currIncome = Number(currSummaryRes.rows[0].total_income);
+    const currExpense = Number(currSummaryRes.rows[0].total_expense);
+    const remainingBalancePaise = currIncome - currExpense;
+
+    const prevIncome = Number(prevSummaryRes.rows[0].total_income);
+    const prevExpense = Number(prevSummaryRes.rows[0].total_expense);
+    const prevBalancePaise = prevIncome - prevExpense;
+
+    const monthlyBudgetPaise =
+      req.user.monthly_budget_paise !== null && req.user.monthly_budget_paise !== undefined
+        ? Number(req.user.monthly_budget_paise)
+        : null;
+    const safeBasePaise = monthlyBudgetPaise ?? currIncome;
+    const safeToSpendMonthPaise = safeBasePaise - currExpense;
+    const safeToSpendPerDayPaise =
+      remainingDaysInMonth > 0
+        ? Math.floor(Math.max(0, safeToSpendMonthPaise) / remainingDaysInMonth)
+        : 0;
+
+    const savingsPaise = Math.max(0, remainingBalancePaise);
+    const savingsRatePct =
+      currIncome > 0 ? Math.round((remainingBalancePaise / currIncome) * 100) : 0;
+
+    const dailyMap = new Map(dailyRes.rows.map((r) => [r.day, Number(r.expense_paise)]));
+    const dailySeries = [];
+    let cumulative = 0;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const expensePaise = dailyMap.get(d) ?? 0;
+      cumulative += expensePaise;
+      dailySeries.push({
+        day: d,
+        expensePaise,
+        cumulativeExpensePaise: cumulative,
+      });
+    }
+
+    res.json({
+      month,
+      daysInMonth,
+      remainingDaysInMonth,
+      monthlyBudgetPaise,
+      safeBasePaise,
+      safeToSpendMonthPaise,
+      safeToSpendPerDayPaise,
+      totalIncomePaise: currIncome,
+      totalExpensePaise: currExpense,
+      remainingBalancePaise,
+      savingsPaise,
+      savingsRatePct,
+      upcomingPaymentsPaise: 0,
+      upcomingPaymentsCount: 0,
+      transactionCount: currSummaryRes.rows[0].count,
+      previousMonth: {
+        month: prevMonth,
+        totalIncomePaise: prevIncome,
+        totalExpensePaise: prevExpense,
+        remainingBalancePaise: prevBalancePaise,
+        savingsPaise: Math.max(0, prevBalancePaise),
+      },
+      dailySeries,
+      recentTransactions: recentRes.rows.map(mapTransaction),
+    });
+  } catch (err) {
+    console.error('GET /api/dashboard error:', err);
+    res.status(500).json({ error: 'Failed to load dashboard' });
+  }
+});
+
 // Categories
-app.get('/api/categories', async (req, res) => {
+app.get('/api/categories', requireAuth, async (req, res) => {
   try {
     const includeArchived = req.query.includeArchived === 'true';
     const type = req.query.type;
 
-    const conditions = [];
-    const params = [];
+    const conditions = ['c.user_id = $1'];
+    const params = [req.user.id];
 
     if (!includeArchived) {
       conditions.push('c.is_archived = FALSE');
@@ -87,11 +544,11 @@ app.get('/api/categories', async (req, res) => {
       conditions.push(`c.type = $${params.length}`);
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
       `SELECT c.*, COUNT(t.id)::int AS transaction_count
        FROM categories c
-       LEFT JOIN transactions t ON t.category_id = c.id
+       LEFT JOIN transactions t ON t.category_id = c.id AND t.user_id = c.user_id
        ${where}
        GROUP BY c.id
        ORDER BY c.is_default DESC, c.name ASC`,
@@ -105,7 +562,7 @@ app.get('/api/categories', async (req, res) => {
   }
 });
 
-app.post('/api/categories', async (req, res) => {
+app.post('/api/categories', requireAuth, async (req, res) => {
   try {
     const name = String(req.body?.name ?? '').trim();
     const type = String(req.body?.type ?? '');
@@ -117,10 +574,10 @@ app.post('/api/categories', async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `INSERT INTO categories (name, type, icon, color, is_default)
-       VALUES ($1, $2, $3, $4, FALSE)
+      `INSERT INTO categories (user_id, name, type, icon, color, is_default)
+       VALUES ($1, $2, $3, $4, $5, FALSE)
        RETURNING *`,
-      [name, type, icon, color]
+      [req.user.id, name, type, icon, color]
     );
 
     res.status(201).json(mapCategory({ ...rows[0], transaction_count: 0 }));
@@ -133,10 +590,10 @@ app.post('/api/categories', async (req, res) => {
   }
 });
 
-app.patch('/api/categories/:id', async (req, res) => {
+app.patch('/api/categories/:id', requireAuth, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid category id' });
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid category id' });
 
     const updates = [];
     const params = [];
@@ -164,9 +621,11 @@ app.patch('/api/categories/:id', async (req, res) => {
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    params.push(id);
+    params.push(id, req.user.id);
     const { rows } = await pool.query(
-      `UPDATE categories SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      `UPDATE categories SET ${updates.join(', ')}
+       WHERE id = $${params.length - 1} AND user_id = $${params.length}
+       RETURNING *`,
       params
     );
 
@@ -181,16 +640,31 @@ app.patch('/api/categories/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/categories/:id', async (req, res) => {
+app.delete('/api/categories/:id', requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     const id = Number(req.params.id);
-    const reassignToId = req.query.reassignToId ? Number(req.query.reassignToId) : null;
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid category id' });
+    const hasReassign = req.query.reassignToId !== undefined && req.query.reassignToId !== '';
+    const reassignToId = hasReassign ? Number(req.query.reassignToId) : null;
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid category id' });
+    }
+    if (hasReassign && (!Number.isInteger(reassignToId) || reassignToId <= 0)) {
+      return res.status(400).json({ error: 'Invalid target category id' });
+    }
+
+    const catRes = await client.query(
+      'SELECT id, type FROM categories WHERE id = $1 AND user_id = $2',
+      [id, req.user.id]
+    );
+    if (catRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Category not found' });
+    }
+    const sourceCategory = catRes.rows[0];
 
     const countRes = await client.query(
-      'SELECT COUNT(*)::int AS cnt FROM transactions WHERE category_id = $1',
-      [id]
+      'SELECT COUNT(*)::int AS cnt FROM transactions WHERE category_id = $1 AND user_id = $2',
+      [id, req.user.id]
     );
     const txCount = countRes.rows[0].cnt;
 
@@ -201,28 +675,39 @@ app.delete('/api/categories/:id', async (req, res) => {
       });
     }
 
-    await client.query('BEGIN');
-    if (txCount > 0 && reassignToId) {
+    if (reassignToId) {
       if (reassignToId === id) {
-        await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Cannot reassign to the same category' });
       }
-      await client.query('UPDATE transactions SET category_id = $1 WHERE category_id = $2', [
-        reassignToId,
-        id,
-      ]);
+      const targetRes = await client.query(
+        'SELECT id, type, is_archived FROM categories WHERE id = $1 AND user_id = $2',
+        [reassignToId, req.user.id]
+      );
+      if (targetRes.rows.length === 0) {
+        return res.status(404).json({ error: 'Target category not found' });
+      }
+      if (targetRes.rows[0].type !== sourceCategory.type) {
+        return res.status(400).json({ error: 'Cannot reassign to a category of a different type' });
+      }
+      if (targetRes.rows[0].is_archived) {
+        return res.status(400).json({ error: 'Cannot reassign to an archived category' });
+      }
     }
 
-    const delRes = await client.query('DELETE FROM categories WHERE id = $1 RETURNING id', [id]);
-    if (delRes.rowCount === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Category not found' });
+    await client.query('BEGIN');
+    if (txCount > 0 && reassignToId) {
+      await client.query(
+        'UPDATE transactions SET category_id = $1 WHERE category_id = $2 AND user_id = $3',
+        [reassignToId, id, req.user.id]
+      );
     }
+
+    await client.query('DELETE FROM categories WHERE id = $1 AND user_id = $2', [id, req.user.id]);
 
     await client.query('COMMIT');
     res.json({ ok: true });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('DELETE /api/categories/:id error:', err);
     res.status(500).json({ error: 'Failed to delete category' });
   } finally {
@@ -231,22 +716,31 @@ app.delete('/api/categories/:id', async (req, res) => {
 });
 
 // Transactions
-app.get('/api/transactions', async (req, res) => {
+app.get('/api/transactions', requireAuth, async (req, res) => {
   try {
     const { month, startDate, endDate, type, categoryIds, paymentModes, q, limit } = req.query;
 
-    const conditions = [];
-    const params = [];
+    const conditions = ['t.user_id = $1'];
+    const params = [req.user.id];
 
-    if (month && /^\d{4}-\d{2}$/.test(String(month))) {
+    if (month !== undefined && month !== '') {
+      if (!isValidMonthKey(String(month))) {
+        return res.status(400).json({ error: 'Invalid month format (expected YYYY-MM)' });
+      }
       params.push(String(month));
       conditions.push(`TO_CHAR(t.date, 'YYYY-MM') = $${params.length}`);
     } else {
-      if (startDate) {
+      if (startDate !== undefined && startDate !== '') {
+        if (!isValidIsoDate(String(startDate))) {
+          return res.status(400).json({ error: 'Invalid startDate' });
+        }
         params.push(String(startDate));
         conditions.push(`t.date >= $${params.length}::date`);
       }
-      if (endDate) {
+      if (endDate !== undefined && endDate !== '') {
+        if (!isValidIsoDate(String(endDate))) {
+          return res.status(400).json({ error: 'Invalid endDate' });
+        }
         params.push(String(endDate));
         conditions.push(`t.date <= $${params.length}::date`);
       }
@@ -283,13 +777,12 @@ app.get('/api/transactions', async (req, res) => {
       params.push(search);
       const pIdx = params.length;
       conditions.push(
-        `(t.note ILIKE $${pIdx} OR c.name ILIKE $${pIdx} OR (t.amount_paise / 100.0)::text ILIKE $${pIdx})`
+        `(t.note ILIKE $${pIdx} OR c.name ILIKE $${pIdx} OR (t.amount_paise % 100 = 0 AND (t.amount_paise / 100)::text ILIKE $${pIdx}) OR (t.amount_paise % 100 <> 0 AND TO_CHAR(t.amount_paise / 100.0, 'FM999999999999990.00') ILIKE $${pIdx}))`
       );
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `WHERE ${conditions.join(' AND ')}`;
 
-    // Summary query over all matching rows
     const summaryRes = await pool.query(
       `SELECT
          COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_paise ELSE 0 END), 0)::bigint AS total_income,
@@ -337,102 +830,90 @@ app.get('/api/transactions', async (req, res) => {
   }
 });
 
-app.post('/api/transactions', async (req, res) => {
+app.post('/api/transactions', requireAuth, async (req, res) => {
   try {
-    const type = String(req.body?.type ?? '');
-    const amountPaise = Number(req.body?.amountPaise);
-    const date = String(req.body?.date ?? '');
-    const categoryId = Number(req.body?.categoryId);
-    const paymentMode = String(req.body?.paymentMode ?? '');
-    const note = String(req.body?.note ?? '').trim();
-
-    if (
-      !VALID_TYPES.has(type) ||
-      !Number.isInteger(amountPaise) ||
-      amountPaise <= 0 ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-      !Number.isInteger(categoryId) ||
-      !VALID_MODES.has(paymentMode)
-    ) {
+    const payload = parseTransactionPayload(req.body);
+    if (!payload) {
       return res.status(400).json({ error: 'Invalid transaction payload' });
     }
 
+    const catErr = await validateCategoryForType(req.user.id, payload.categoryId, payload.type);
+    if (catErr) return res.status(catErr.status).json({ error: catErr.error });
+
     const insertRes = await pool.query(
-      `INSERT INTO transactions (type, amount_paise, date, category_id, payment_mode, note)
-       VALUES ($1, $2, $3::date, $4, $5, $6)
+      `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note)
+       VALUES ($1, $2, $3, $4::date, $5, $6, $7)
        RETURNING id`,
-      [type, amountPaise, date, categoryId, paymentMode, note]
+      [
+        req.user.id,
+        payload.type,
+        payload.amountPaise,
+        payload.date,
+        payload.categoryId,
+        payload.paymentMode,
+        payload.note,
+      ]
     );
 
-    const { rows } = await pool.query(
-      `SELECT t.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
-       FROM transactions t
-       JOIN categories c ON c.id = t.category_id
-       WHERE t.id = $1`,
-      [insertRes.rows[0].id]
-    );
-
-    res.status(201).json(mapTransaction(rows[0]));
+    res.status(201).json(await fetchTransactionById(req.user.id, insertRes.rows[0].id));
   } catch (err) {
     console.error('POST /api/transactions error:', err);
     res.status(500).json({ error: 'Failed to create transaction' });
   }
 });
 
-app.patch('/api/transactions/:id', async (req, res) => {
+app.patch('/api/transactions/:id', requireAuth, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid transaction id' });
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid transaction id' });
+    }
 
-    const type = String(req.body?.type ?? '');
-    const amountPaise = Number(req.body?.amountPaise);
-    const date = String(req.body?.date ?? '');
-    const categoryId = Number(req.body?.categoryId);
-    const paymentMode = String(req.body?.paymentMode ?? '');
-    const note = String(req.body?.note ?? '').trim();
-
-    if (
-      !VALID_TYPES.has(type) ||
-      !Number.isInteger(amountPaise) ||
-      amountPaise <= 0 ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-      !Number.isInteger(categoryId) ||
-      !VALID_MODES.has(paymentMode)
-    ) {
+    const payload = parseTransactionPayload(req.body);
+    if (!payload) {
       return res.status(400).json({ error: 'Invalid transaction payload' });
     }
+
+    const catErr = await validateCategoryForType(req.user.id, payload.categoryId, payload.type);
+    if (catErr) return res.status(catErr.status).json({ error: catErr.error });
 
     const updateRes = await pool.query(
       `UPDATE transactions
        SET type = $1, amount_paise = $2, date = $3::date, category_id = $4, payment_mode = $5, note = $6, updated_at = NOW()
-       WHERE id = $7
+       WHERE id = $7 AND user_id = $8
        RETURNING id`,
-      [type, amountPaise, date, categoryId, paymentMode, note, id]
+      [
+        payload.type,
+        payload.amountPaise,
+        payload.date,
+        payload.categoryId,
+        payload.paymentMode,
+        payload.note,
+        id,
+        req.user.id,
+      ]
     );
 
     if (updateRes.rowCount === 0) return res.status(404).json({ error: 'Transaction not found' });
 
-    const { rows } = await pool.query(
-      `SELECT t.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
-       FROM transactions t
-       JOIN categories c ON c.id = t.category_id
-       WHERE t.id = $1`,
-      [id]
-    );
-
-    res.json(mapTransaction(rows[0]));
+    res.json(await fetchTransactionById(req.user.id, id));
   } catch (err) {
     console.error('PATCH /api/transactions/:id error:', err);
     res.status(500).json({ error: 'Failed to update transaction' });
   }
 });
 
-app.delete('/api/transactions/:id', async (req, res) => {
+app.delete('/api/transactions/:id', requireAuth, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid transaction id' });
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid transaction id' });
+    }
 
-    const delRes = await pool.query('DELETE FROM transactions WHERE id = $1 RETURNING id', [id]);
+    const delRes = await pool.query(
+      'DELETE FROM transactions WHERE id = $1 AND user_id = $2 RETURNING id',
+      [id, req.user.id]
+    );
     if (delRes.rowCount === 0) return res.status(404).json({ error: 'Transaction not found' });
 
     res.json({ ok: true });
@@ -442,22 +923,250 @@ app.delete('/api/transactions/:id', async (req, res) => {
   }
 });
 
-      app.use((err, _req, res, _next) => {
-        console.error('Unhandled API error:', err);
-        res.status(500).json({ error: err.message || 'Internal server error' });
-      });
+// Financial Reports (Monthly, Quarterly, Yearly)
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-      if (!process.env.VERCEL) {
-        initDb()
-          .then(() => {
-            app.listen(PORT, () => {
-              console.log(`ExpenseTracker API listening on http://localhost:${PORT}`);
-            });
-          })
-          .catch((err) => {
-            console.error('Database initialization failed:', err);
-            process.exit(1);
-          });
+function getReportWindow(period, year, month, quarter) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const lastDayOfMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+  if (period === 'monthly') {
+    const startDate = `${year}-${pad(month)}-01`;
+    const days = lastDayOfMonth(year, month);
+    const endDate = `${year}-${pad(month)}-${pad(days)}`;
+    const prevY = month === 1 ? year - 1 : year;
+    const prevM = month === 1 ? 12 : month - 1;
+    const prevStartDate = `${prevY}-${pad(prevM)}-01`;
+    const prevEndDate = `${prevY}-${pad(prevM)}-${pad(lastDayOfMonth(prevY, prevM))}`;
+    return {
+      startDate,
+      endDate,
+      prevStartDate,
+      prevEndDate,
+      daysInPeriod: days,
+      periodLabel: `${SHORT_MONTHS[month - 1]} ${year}`,
+      prevLabel: `${SHORT_MONTHS[prevM - 1]} ${prevY}`,
+    };
   }
+
+  if (period === 'quarterly') {
+    const startM = (quarter - 1) * 3 + 1;
+    const endM = startM + 2;
+    const startDate = `${year}-${pad(startM)}-01`;
+    const endDate = `${year}-${pad(endM)}-${pad(lastDayOfMonth(year, endM))}`;
+    const daysInPeriod =
+      lastDayOfMonth(year, startM) + lastDayOfMonth(year, startM + 1) + lastDayOfMonth(year, endM);
+
+    const prevQ = quarter === 1 ? 4 : quarter - 1;
+    const prevY = quarter === 1 ? year - 1 : year;
+    const prevStartM = (prevQ - 1) * 3 + 1;
+    const prevEndM = prevStartM + 2;
+    const prevStartDate = `${prevY}-${pad(prevStartM)}-01`;
+    const prevEndDate = `${prevY}-${pad(prevEndM)}-${pad(lastDayOfMonth(prevY, prevEndM))}`;
+    return {
+      startDate,
+      endDate,
+      prevStartDate,
+      prevEndDate,
+      daysInPeriod,
+      startMonth: startM,
+      periodLabel: `Q${quarter} ${year}`,
+      prevLabel: `Q${prevQ} ${prevY}`,
+    };
+  }
+
+  const startDate = `${year}-01-01`;
+  const endDate = `${year}-12-31`;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return {
+    startDate,
+    endDate,
+    prevStartDate: `${year - 1}-01-01`,
+    prevEndDate: `${year - 1}-12-31`,
+    daysInPeriod: isLeap ? 366 : 365,
+    periodLabel: String(year),
+    prevLabel: String(year - 1),
+  };
+}
+
+app.get('/api/reports', requireAuth, async (req, res) => {
+  try {
+    const period = String(req.query.period ?? 'monthly');
+    if (!['monthly', 'quarterly', 'yearly'].includes(period)) {
+      return res.status(400).json({ error: 'period must be monthly, quarterly, or yearly' });
+    }
+
+    const now = new Date();
+    const year = req.query.year ? Number(req.query.year) : now.getUTCFullYear();
+    const month = req.query.month ? Number(req.query.month) : now.getUTCMonth() + 1;
+    const quarter = req.query.quarter ? Number(req.query.quarter) : Math.ceil((now.getUTCMonth() + 1) / 3);
+
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Invalid year' });
+    }
+    if (period === 'monthly' && (!Number.isInteger(month) || month < 1 || month > 12)) {
+      return res.status(400).json({ error: 'Month must be between 1 and 12' });
+    }
+    if (period === 'quarterly' && (!Number.isInteger(quarter) || quarter < 1 || quarter > 4)) {
+      return res.status(400).json({ error: 'Quarter must be between 1 and 4' });
+    }
+
+    const win = getReportWindow(period, year, month, quarter);
+
+    const [currRes, prevRes, catRes, subRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS total_income,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS total_expense,
+           COUNT(*)::int AS count
+         FROM transactions
+         WHERE user_id = $1 AND date >= $2::date AND date <= $3::date`,
+        [req.user.id, win.startDate, win.endDate]
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS total_income,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS total_expense
+         FROM transactions
+         WHERE user_id = $1 AND date >= $2::date AND date <= $3::date`,
+        [req.user.id, win.prevStartDate, win.prevEndDate]
+      ),
+      pool.query(
+        `SELECT
+           c.id AS category_id,
+           c.name AS category_name,
+           c.icon AS category_icon,
+           c.color AS category_color,
+           t.type,
+           COALESCE(SUM(t.amount_paise), 0)::bigint AS total_paise,
+           COUNT(t.id)::int AS count
+         FROM transactions t
+         JOIN categories c ON c.id = t.category_id
+         WHERE t.user_id = $1 AND t.date >= $2::date AND t.date <= $3::date
+         GROUP BY c.id, c.name, c.icon, c.color, t.type
+         ORDER BY total_paise DESC`,
+        [req.user.id, win.startDate, win.endDate]
+      ),
+      period === 'monthly'
+        ? pool.query(
+            `SELECT
+               LEAST(5, FLOOR((EXTRACT(DAY FROM date) - 1) / 7)::int + 1) AS bucket,
+               COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS income_paise,
+               COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS expense_paise
+             FROM transactions
+             WHERE user_id = $1 AND date >= $2::date AND date <= $3::date
+             GROUP BY bucket
+             ORDER BY bucket ASC`,
+            [req.user.id, win.startDate, win.endDate]
+          )
+        : pool.query(
+            `SELECT
+               EXTRACT(MONTH FROM date)::int AS bucket,
+               COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS income_paise,
+               COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS expense_paise
+             FROM transactions
+             WHERE user_id = $1 AND date >= $2::date AND date <= $3::date
+             GROUP BY bucket
+             ORDER BY bucket ASC`,
+            [req.user.id, win.startDate, win.endDate]
+          ),
+    ]);
+
+    const totalIncomePaise = Number(currRes.rows[0].total_income);
+    const totalExpensePaise = Number(currRes.rows[0].total_expense);
+    const netSavingsPaise = totalIncomePaise - totalExpensePaise;
+    const savingsRatePct =
+      totalIncomePaise > 0 ? Math.round((netSavingsPaise / totalIncomePaise) * 100) : 0;
+
+    const prevIncomePaise = Number(prevRes.rows[0].total_income);
+    const prevExpensePaise = Number(prevRes.rows[0].total_expense);
+
+    const categoryBreakdown = catRes.rows.map((r) => {
+      const totalPaise = Number(r.total_paise);
+      const denom = r.type === 'income' ? totalIncomePaise : totalExpensePaise;
+      return {
+        categoryId: r.category_id,
+        categoryName: r.category_name,
+        categoryIcon: r.category_icon,
+        categoryColor: r.category_color,
+        type: r.type,
+        totalPaise,
+        count: r.count,
+        sharePct: denom > 0 ? Math.round((totalPaise / denom) * 100) : 0,
+      };
+    });
+
+    const subMap = new Map(
+      subRes.rows.map((r) => [
+        Number(r.bucket),
+        { incomePaise: Number(r.income_paise), expensePaise: Number(r.expense_paise) },
+      ])
+    );
+
+    const subPeriods = [];
+    if (period === 'monthly') {
+      for (let w = 1; w <= 5; w++) {
+        const vals = subMap.get(w) ?? { incomePaise: 0, expensePaise: 0 };
+        subPeriods.push({ label: `W${w}`, ...vals });
+      }
+    } else if (period === 'quarterly') {
+      for (let m = win.startMonth; m < win.startMonth + 3; m++) {
+        const vals = subMap.get(m) ?? { incomePaise: 0, expensePaise: 0 };
+        subPeriods.push({ label: SHORT_MONTHS[m - 1], ...vals });
+      }
+    } else {
+      for (let m = 1; m <= 12; m++) {
+        const vals = subMap.get(m) ?? { incomePaise: 0, expensePaise: 0 };
+        subPeriods.push({ label: SHORT_MONTHS[m - 1], ...vals });
+      }
+    }
+
+    res.json({
+      period,
+      year,
+      month: period === 'monthly' ? month : undefined,
+      quarter: period === 'quarterly' ? quarter : undefined,
+      periodLabel: win.periodLabel,
+      prevLabel: win.prevLabel,
+      startDate: win.startDate,
+      endDate: win.endDate,
+      daysInPeriod: win.daysInPeriod,
+      totalIncomePaise,
+      totalExpensePaise,
+      netSavingsPaise,
+      savingsRatePct,
+      averageDailyExpensePaise: Math.round(totalExpensePaise / win.daysInPeriod),
+      transactionCount: currRes.rows[0].count,
+      previousPeriod: {
+        totalIncomePaise: prevIncomePaise,
+        totalExpensePaise: prevExpensePaise,
+        netSavingsPaise: prevIncomePaise - prevExpensePaise,
+      },
+      categoryBreakdown,
+      subPeriods,
+    });
+  } catch (err) {
+    console.error('GET /api/reports error:', err);
+    res.status(500).json({ error: 'Failed to generate financial report' });
+  }
+});
+
+app.use((err, _req, res, _next) => {
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
+});
+
+if (!process.env.VERCEL) {
+  initDb()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`ExpenseTracker API listening on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Database initialization failed:', err);
+      process.exit(1);
+    });
+}
 
 export default app;

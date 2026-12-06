@@ -20,7 +20,7 @@ export const pool = new Pool({
   },
 });
 
-const DEFAULT_CATEGORIES = [
+export const DEFAULT_CATEGORIES = [
   // Expense defaults
   { name: 'Food', type: 'expense', icon: 'utensils', color: '#f97316' },
   { name: 'Fuel', type: 'expense', icon: 'fuel', color: '#ef4444' },
@@ -39,26 +39,59 @@ const DEFAULT_CATEGORIES = [
   { name: 'Other', type: 'income', icon: 'circle-dot', color: '#64748b' },
 ];
 
+export async function seedDefaultCategoriesForUser(client, userId) {
+  for (const cat of DEFAULT_CATEGORIES) {
+    await client.query(
+      `INSERT INTO categories (user_id, name, type, icon, color, is_default)
+       VALUES ($1, $2, $3, $4, $5, TRUE)
+       ON CONFLICT (COALESCE(user_id, 0), LOWER(name), type) DO NOTHING`,
+      [userId, cat.name, cat.type, cat.icon, cat.color]
+    );
+  }
+}
+
 export async function initDb() {
   const client = await pool.connect();
   try {
     await client.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL UNIQUE,
+        pin_hash TEXT NOT NULL,
+        pin_salt TEXT NOT NULL,
+        monthly_budget_paise BIGINT CHECK (monthly_budget_paise IS NULL OR monthly_budget_paise > 0),
+        biometric_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS categories (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
         type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
         icon TEXT NOT NULL DEFAULT 'circle-dot',
         color TEXT NOT NULL DEFAULT '#64748b',
         is_default BOOLEAN NOT NULL DEFAULT FALSE,
         is_archived BOOLEAN NOT NULL DEFAULT FALSE,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE (name, type)
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    await client.query(`ALTER TABLE categories ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;`);
+    await client.query(`ALTER TABLE categories DROP CONSTRAINT IF EXISTS categories_name_type_key;`);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_user_name_type
+      ON categories (COALESCE(user_id, 0), LOWER(name), type);
     `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS transactions (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
         amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
         date DATE NOT NULL,
@@ -70,21 +103,16 @@ export async function initDb() {
       );
     `);
 
+    await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;`);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions (date DESC, id DESC);
     `);
     await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions (user_id, date DESC, id DESC);
+    `);
+    await client.query(`
       CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions (category_id);
     `);
-
-    for (const cat of DEFAULT_CATEGORIES) {
-      await client.query(
-        `INSERT INTO categories (name, type, icon, color, is_default)
-         VALUES ($1, $2, $3, $4, TRUE)
-         ON CONFLICT (name, type) DO NOTHING`,
-        [cat.name, cat.type, cat.icon, cat.color]
-      );
-    }
   } finally {
     client.release();
   }

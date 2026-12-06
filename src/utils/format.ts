@@ -1,4 +1,4 @@
-import { format, isToday, isYesterday, parseISO } from 'date-fns';
+import { format, isToday, isValid, isYesterday, parseISO } from 'date-fns';
 import type { PaymentMode } from '../types';
 
 export const PAYMENT_MODES: { value: PaymentMode; label: string; shortLabel: string }[] = [
@@ -28,6 +28,15 @@ export function formatINR(paise: number, options?: { showSign?: boolean }): stri
   return formatted;
 }
 
+export function formatCompactINR(paise: number): string {
+  const rupees = Math.abs(paise) / 100;
+  const sign = paise < 0 ? '-' : '';
+  if (rupees >= 10000000) return `${sign}₹${(rupees / 10000000).toFixed(1).replace(/\.0$/, '')}Cr`;
+  if (rupees >= 100000) return `${sign}₹${(rupees / 100000).toFixed(1).replace(/\.0$/, '')}L`;
+  if (rupees >= 1000) return `${sign}₹${(rupees / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${sign}₹${Math.round(rupees)}`;
+}
+
 export function parseRupeesToPaise(raw: string): number | null {
   const cleaned = raw.replace(/,/g, '').trim();
   if (!cleaned) return null;
@@ -42,7 +51,9 @@ export function paiseToRupeesInput(paise: number): string {
 }
 
 export function formatDateGroupLabel(isoDate: string): string {
+  if (!isoDate) return 'Unknown Date';
   const parsed = parseISO(isoDate);
+  if (!isValid(parsed)) return isoDate;
   if (isToday(parsed)) return 'Today';
   if (isYesterday(parsed)) return 'Yesterday';
   return format(parsed, 'EEE, dd MMM yyyy');
@@ -50,7 +61,9 @@ export function formatDateGroupLabel(isoDate: string): string {
 
 export function formatMonthLabel(yyyyMm: string): string {
   const [y, m] = yyyyMm.split('-').map(Number);
-  return format(new Date(y, m - 1, 1), 'MMMM yyyy');
+  const dt = new Date(y, m - 1, 1);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !isValid(dt)) return yyyyMm;
+  return format(dt, 'MMMM yyyy');
 }
 
 export function getCurrentMonthKey(): string {

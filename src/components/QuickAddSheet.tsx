@@ -42,8 +42,13 @@ export function QuickAddSheet({
   const [error, setError] = useState('');
 
   const filteredCategories = useMemo(
-    () => categories.filter((c) => c.type === type && !c.isArchived),
-    [categories, type]
+    () =>
+      categories.filter(
+        (c) =>
+          c.type === type &&
+          (!c.isArchived || (editingTransaction !== null && c.id === editingTransaction.categoryId))
+      ),
+    [categories, type, editingTransaction]
   );
 
   useEffect(() => {
@@ -92,6 +97,10 @@ export function QuickAddSheet({
     if (!amountPaise) {
       setError('Enter a valid amount greater than ₹0.');
       amountInputRef.current?.focus();
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setError('Please select a valid date.');
       return;
     }
     if (!categoryId) {
@@ -397,7 +406,7 @@ export function QuickAddSheet({
                   }}
                 >
                   <CategoryIcon name={cat.icon} size={15} />
-                  <span>{cat.name}</span>
+                  <span>{cat.isArchived ? `${cat.name} (Archived)` : cat.name}</span>
                 </button>
               );
             })}

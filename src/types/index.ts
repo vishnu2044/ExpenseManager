@@ -2,6 +2,20 @@ export type TransactionType = 'income' | 'expense';
 
 export type PaymentMode = 'upi' | 'cash' | 'card' | 'net_banking';
 
+export interface UserProfile {
+  id: number;
+  name: string;
+  phone: string;
+  monthlyBudgetPaise: number | null;
+  biometricEnabled: boolean;
+  createdAt?: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: UserProfile;
+}
+
 export interface Category {
   id: number;
   name: string;
@@ -50,4 +64,83 @@ export interface TransactionFilters {
   paymentModes?: PaymentMode[];
   q?: string;
   limit?: number;
+}
+
+export interface DailySpendPoint {
+  day: number;
+  expensePaise: number;
+  cumulativeExpensePaise: number;
+}
+
+export interface PreviousMonthSummary {
+  month: string;
+  totalIncomePaise: number;
+  totalExpensePaise: number;
+  remainingBalancePaise: number;
+  savingsPaise: number;
+}
+
+export interface DashboardData {
+  month: string;
+  daysInMonth: number;
+  remainingDaysInMonth: number;
+  monthlyBudgetPaise: number | null;
+  safeBasePaise: number;
+  safeToSpendMonthPaise: number;
+  safeToSpendPerDayPaise: number;
+  totalIncomePaise: number;
+  totalExpensePaise: number;
+  remainingBalancePaise: number;
+  savingsPaise: number;
+  savingsRatePct: number;
+  upcomingPaymentsPaise: number;
+  upcomingPaymentsCount: number;
+  transactionCount: number;
+  previousMonth: PreviousMonthSummary;
+  dailySeries: DailySpendPoint[];
+  recentTransactions: Transaction[];
+}
+
+export type ReportPeriod = 'monthly' | 'quarterly' | 'yearly';
+
+export interface ReportCategoryBreakdown {
+  categoryId: number;
+  categoryName: string;
+  categoryIcon: string;
+  categoryColor: string;
+  type: TransactionType;
+  totalPaise: number;
+  count: number;
+  sharePct: number;
+}
+
+export interface ReportSubPeriod {
+  label: string;
+  incomePaise: number;
+  expensePaise: number;
+}
+
+export interface FinancialReportData {
+  period: ReportPeriod;
+  year: number;
+  month?: number;
+  quarter?: number;
+  periodLabel: string;
+  prevLabel: string;
+  startDate: string;
+  endDate: string;
+  daysInPeriod: number;
+  totalIncomePaise: number;
+  totalExpensePaise: number;
+  netSavingsPaise: number;
+  savingsRatePct: number;
+  averageDailyExpensePaise: number;
+  transactionCount: number;
+  previousPeriod: {
+    totalIncomePaise: number;
+    totalExpensePaise: number;
+    netSavingsPaise: number;
+  };
+  categoryBreakdown: ReportCategoryBreakdown[];
+  subPeriods: ReportSubPeriod[];
 }

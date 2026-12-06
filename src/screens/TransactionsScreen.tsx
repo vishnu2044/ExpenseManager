@@ -74,7 +74,18 @@ export function TransactionsScreen({
     return { startDate: undefined, endDate: undefined };
   }, [datePreset, customStart, customEnd]);
 
+  const isInvalidCustomRange =
+    datePreset === 'custom' && Boolean(customStart && customEnd && customStart > customEnd);
+
   useEffect(() => {
+    if (isInvalidCustomRange) {
+      setTransactions([]);
+      setSummary({ totalIncomePaise: 0, totalExpensePaise: 0, netBalancePaise: 0, count: 0 });
+      setLoading(false);
+      setError('Start date cannot be after end date.');
+      return;
+    }
+
     let active = true;
     const timer = setTimeout(() => {
       setLoading(true);
@@ -106,7 +117,7 @@ export function TransactionsScreen({
       active = false;
       clearTimeout(timer);
     };
-  }, [dateRange, typeFilter, selectedCategoryIds, selectedModes, query, refreshKey]);
+  }, [dateRange, isInvalidCustomRange, typeFilter, selectedCategoryIds, selectedModes, query, refreshKey]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, Transaction[]>();
@@ -294,22 +305,20 @@ export function TransactionsScreen({
               Categories
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {categories
-                .filter((c) => !c.isArchived)
-                .map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    className={`chip ${selectedCategoryIds.includes(cat.id) ? 'active' : ''}`}
-                    onClick={() => toggleCategory(cat.id)}
-                  >
-                    {cat.name}
-                  </button>
-                ))}
+              {categories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`chip ${selectedCategoryIds.includes(cat.id) ? 'active' : ''}`}
+                  onClick={() => toggleCategory(cat.id)}
+                >
+                  {cat.isArchived ? `${cat.name} (Archived)` : cat.name}
+                </button>
+              ))}
             </div>
           </div>
 
-          {activeFilterCount > 0 && (
+          {(activeFilterCount > 0 || query.trim().length > 0) && (
             <button type="button" className="btn btn-secondary" onClick={clearFilters}>
               Clear All Filters
             </button>

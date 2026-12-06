@@ -1,11 +1,20 @@
 import type {
+  AuthResponse,
   Category,
+  DashboardData,
+  FinancialReportData,
   PaymentMode,
+  ReportPeriod,
   Transaction,
   TransactionFilters,
   TransactionListResponse,
   TransactionType,
+  UserProfile,
 } from '../types';
+import { getTodayIso } from '../utils/format';
+
+const TOKEN_STORAGE_KEY = 'expense_tracker_auth_token';
+const SAVED_PROFILE_KEY = 'expense_tracker_saved_profile';
 
 export class ApiError extends Error {
   status: number;
@@ -22,23 +31,143 @@ export class ApiError extends Error {
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-    const res = await fetch(`${API_BASE_URL}${url}`, {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options?.headers ?? {}),
-      },
-      ...options,
-    });
-
-    const body = await res.json().catch(() => ({}));
-    if(!res.ok) {
-      throw new ApiError(body.error || 'Request failed', res.status, body);
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
 }
-return body as T;
+
+export const authStorage = {
+  getToken(): string | null {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  },
+  setSession(token: string, user: UserProfile) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    localStorage.setItem(
+      SAVED_PROFILE_KEY,
+      JSON.stringify({
+        name: user.name,
+        phone: user.phone,
+        biometricEnabled: user.biometricEnabled,
+      })
+    );
+  },
+  getSavedProfile(): { name: string; phone: string; biometricEnabled: boolean } | null {
+    try {
+      const raw = localStorage.getItem(SAVED_PROFILE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.phone === 'string' && typeof parsed?.name === 'string') {
+        return {
+          name: parsed.name,
+          phone: parsed.phone,
+          biometricEnabled: Boolean(parsed.biometricEnabled),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+  updateSavedProfile(user: UserProfile) {
+    localStorage.setItem(
+      SAVED_PROFILE_KEY,
+      JSON.stringify({
+        name: user.name,
+        phone: user.phone,
+        biometricEnabled: user.biometricEnabled,
+      })
+    );
+  },
+  clearToken() {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  },
+  clearAll() {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(SAVED_PROFILE_KEY);
+  },
+};
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const token = authStorage.getToken();
+  const res = await fetch(`${API_BASE_URL}${url}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options?.headers ?? {}),
+    },
+  });
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/register')) {
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(body.error || 'Request failed', res.status, body);
+  }
+  return body as T;
 }
 
 export const api = {
+  // Auth & Profile
+  register(payload: {
+    name: string;
+    phone: string;
+    pin: string;
+    monthlyBudgetPaise?: number | null;
+    biometricEnabled?: boolean;
+  }): Promise<AuthResponse> {
+    return request<AuthResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: { phone: string; pin: string }): Promise<AuthResponse> {
+    return request<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getMe(): Promise<{ user: UserProfile }> {
+    return request<{ user: UserProfile }>('/api/auth/me');
+  },
+
+  updateProfile(payload: {
+    name?: string;
+    monthlyBudgetPaise?: number | null;
+    biometricEnabled?: boolean;
+    currentPin?: string;
+    newPin?: string;
+  }): Promise<{ user: UserProfile }> {
+    return request<{ user: UserProfile }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Dashboard & Reports
+  getDashboard(month: string): Promise<DashboardData> {
+    const sp = new URLSearchParams({ month, today: getTodayIso() });
+    return request<DashboardData>(`/api/dashboard?${sp.toString()}`);
+  },
+
+  getReport(params: {
+    period: ReportPeriod;
+    year: number;
+    month?: number;
+    quarter?: number;
+  }): Promise<FinancialReportData> {
+    const sp = new URLSearchParams({
+      period: params.period,
+      year: String(params.year),
+    });
+    if (params.month !== undefined) sp.set('month', String(params.month));
+    if (params.quarter !== undefined) sp.set('quarter', String(params.quarter));
+    return request<FinancialReportData>(`/api/reports?${sp.toString()}`);
+  },
+
   // Categories
   getCategories(params?: { includeArchived?: boolean; type?: TransactionType }): Promise<Category[]> {
     const sp = new URLSearchParams();

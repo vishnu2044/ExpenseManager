@@ -30,6 +30,8 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
     count: number;
   } | null>(null);
   const [reassignToId, setReassignToId] = useState<number | ''>('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const activeCategories = categories.filter((c) => c.type === tab && !c.isArchived);
   const archivedCategories = categories.filter((c) => c.type === tab && c.isArchived);
@@ -84,6 +86,7 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
         const count = Number(err.data?.transactionCount ?? 0);
         const fallback = activeCategories.find((c) => c.id !== cat.id);
         setReassignToId(fallback ? fallback.id : '');
+        setActionError('');
         setInUseCategory({ category: cat, count });
       } else {
         alert(err instanceof Error ? err.message : 'Failed to delete category');
@@ -92,16 +95,32 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
   }
 
   async function handleArchive(cat: Category, archive: boolean) {
-    await api.updateCategory(cat.id, { isArchived: archive });
-    setInUseCategory(null);
-    onChanged();
+    setActionBusy(true);
+    setActionError('');
+    try {
+      await api.updateCategory(cat.id, { isArchived: archive });
+      setInUseCategory(null);
+      onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update category');
+    } finally {
+      setActionBusy(false);
+    }
   }
 
   async function handleReassignAndDelete() {
     if (!inUseCategory || !reassignToId) return;
-    await api.deleteCategory(inUseCategory.category.id, Number(reassignToId));
-    setInUseCategory(null);
-    onChanged();
+    setActionBusy(true);
+    setActionError('');
+    try {
+      await api.deleteCategory(inUseCategory.category.id, Number(reassignToId));
+      setInUseCategory(null);
+      onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to reassign and delete category');
+    } finally {
+      setActionBusy(false);
+    }
   }
 
   return (
@@ -412,10 +431,26 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
               type="button"
               className="btn btn-secondary"
               style={{ width: '100%', marginBottom: 12 }}
+              disabled={actionBusy}
               onClick={() => handleArchive(inUseCategory.category, true)}
             >
               <Archive size={16} /> Archive Category (Recommended)
             </button>
+
+            {actionError && (
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  background: 'var(--expense-soft)',
+                  color: 'var(--expense)',
+                  fontSize: 13,
+                  marginBottom: 12,
+                }}
+              >
+                {actionError}
+              </div>
+            )}
 
             {activeCategories.filter((c) => c.id !== inUseCategory.category.id).length > 0 && (
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -426,6 +461,7 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
                   <select
                     className="input-field"
                     value={reassignToId}
+                    disabled={actionBusy}
                     onChange={(e) => setReassignToId(Number(e.target.value))}
                   >
                     {activeCategories
@@ -439,9 +475,10 @@ export function CategoriesScreen({ categories, onChanged }: CategoriesScreenProp
                   <button
                     type="button"
                     className="btn btn-danger"
+                    disabled={actionBusy}
                     onClick={handleReassignAndDelete}
                   >
-                    Delete
+                    {actionBusy ? 'Deleting...' : 'Delete'}
                   </button>
                 </div>
               </div>
