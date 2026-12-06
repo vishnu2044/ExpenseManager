@@ -144,3 +144,39 @@ export interface FinancialReportData {
   categoryBreakdown: ReportCategoryBreakdown[];
   subPeriods: ReportSubPeriod[];
 }
+
+export interface EmiItem {
+  id: number;
+  title: string;
+  lender: string;
+  principalPaise: number;
+  emiAmountPaise: number;
+  interestRate: number;
+  tenureMonths: number;
+  paidMonths: number;
+  remainingMonths: number;
+  outstandingBalancePaise: number;
+  progressPct: number;
+  dueDay: number;
+  startDate: string;
+  reminderEnabled: boolean;
+  reminderDaysBefore: number;
+  lastPaidMonth: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmiPayload {
+  title: string;
+  lender: string;
+  principalPaise?: number | null;
+  emiAmountPaise: number;
+  interestRate?: number;
+  tenureMonths: number;
+  paidMonths?: number;
+  dueDay: number;
+  startDate: string;
+  reminderEnabled: boolean;
+  reminderDaysBefore: number;
+}

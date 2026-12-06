@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
-import { BarChart3, Home, ListFilter, Plus, Tags } from 'lucide-react';
+import { BarChart3, CreditCard, Home, ListFilter, Plus, Tags } from 'lucide-react';
 import type { Category, Transaction, UserProfile } from './types';
 import { api, authStorage, setUnauthorizedHandler } from './services/api';
 import { AuthScreen } from './components/AuthScreen';
@@ -10,6 +10,7 @@ import { DashboardScreen } from './screens/DashboardScreen';
 import { TransactionsScreen } from './screens/TransactionsScreen';
 import { CategoriesScreen } from './screens/CategoriesScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
+import { EmisScreen } from './screens/EmisScreen';
 
 interface AppLayoutProps {
   user: UserProfile;
@@ -84,6 +85,10 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
           }
         />
         <Route path="/reports" element={<ReportsScreen refreshKey={refreshKey} />} />
+        <Route
+          path="/emis"
+          element={<EmisScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
+        />
       </Routes>
 
       {/* Floating Quick-Add Button */}
@@ -126,6 +131,13 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         >
           <BarChart3 size={20} />
           <span>Reports</span>
+        </NavLink>
+        <NavLink
+          to="/emis"
+          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+        >
+          <CreditCard size={20} />
+          <span>EMIs</span>
         </NavLink>
       </nav>
 

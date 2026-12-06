@@ -39,7 +39,12 @@ export function QuickAddSheet({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
+  const [errors, setErrors] = useState<{
+    amount?: string;
+    date?: string;
+    category?: string;
+    form?: string;
+  }>({});
 
   const filteredCategories = useMemo(
     () =>
@@ -53,7 +58,7 @@ export function QuickAddSheet({
 
   useEffect(() => {
     if (!open) return;
-    setError('');
+    setErrors({});
     if (editingTransaction) {
       setType(editingTransaction.type);
       setAmountInput(paiseToRupeesInput(editingTransaction.amountPaise));
@@ -93,32 +98,35 @@ export function QuickAddSheet({
   const yesterdayIso = format(subDays(new Date(), 1), 'yyyy-MM-dd');
 
   async function handleSave(addAnother = false) {
+    const nextErrors: typeof errors = {};
     const amountPaise = parseRupeesToPaise(amountInput);
     if (!amountPaise) {
-      setError('Enter a valid amount greater than ₹0.');
-      amountInputRef.current?.focus();
-      return;
+      nextErrors.amount = 'Enter a valid amount greater than ₹0.';
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      setError('Please select a valid date.');
-      return;
+      nextErrors.date = 'Please select a valid date.';
     }
     if (!categoryId) {
-      setError('Please select a category.');
+      nextErrors.category = 'Please select a category.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      if (nextErrors.amount) amountInputRef.current?.focus();
       return;
     }
 
     setSubmitting(true);
-    setError('');
+    setErrors({});
     try {
       localStorage.setItem(LAST_PAYMENT_MODE_KEY, paymentMode);
 
       if (editingTransaction) {
         await api.updateTransaction(editingTransaction.id, {
           type,
-          amountPaise,
+          amountPaise: amountPaise!,
           date,
-          categoryId,
+          categoryId: categoryId!,
           paymentMode,
           note,
         });
@@ -127,9 +135,9 @@ export function QuickAddSheet({
       } else {
         await api.createTransaction({
           type,
-          amountPaise,
+          amountPaise: amountPaise!,
           date,
-          categoryId,
+          categoryId: categoryId!,
           paymentMode,
           note,
         });
@@ -143,7 +151,7 @@ export function QuickAddSheet({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save transaction');
+      setErrors({ form: err instanceof Error ? err.message : 'Failed to save transaction' });
     } finally {
       setSubmitting(false);
     }
@@ -152,13 +160,13 @@ export function QuickAddSheet({
   async function handleDelete() {
     if (!editingTransaction) return;
     setSubmitting(true);
-    setError('');
+    setErrors({});
     try {
       await api.deleteTransaction(editingTransaction.id);
       onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete transaction');
+      setErrors({ form: err instanceof Error ? err.message : 'Failed to delete transaction' });
     } finally {
       setSubmitting(false);
     }
@@ -242,50 +250,53 @@ export function QuickAddSheet({
         </div>
 
         {/* Amount Input */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '10px 14px',
-            background: 'var(--bg)',
-            border: '1.5px solid var(--border)',
-            borderRadius: 14,
-            marginBottom: 14,
-          }}
-        >
-          <span
+        <div style={{ marginBottom: 14 }}>
+          <div
             style={{
-              fontSize: 26,
-              fontWeight: 700,
-              color: type === 'income' ? 'var(--income)' : 'var(--text)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 14px',
+              background: errors.amount ? '#fffafa' : 'var(--bg)',
+              border: `1.5px solid ${errors.amount ? 'var(--expense)' : 'var(--border)'}`,
+              borderRadius: 14,
             }}
           >
-            ₹
-          </span>
-          <input
-            ref={amountInputRef}
-            type="text"
-            inputMode="decimal"
-            placeholder="0"
-            value={amountInput}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (/^\d*\.?\d{0,2}$/.test(val)) {
-                setAmountInput(val);
-              }
-            }}
-            style={{
-              flex: 1,
-              border: 'none',
-              background: 'transparent',
-              fontSize: 30,
-              fontWeight: 700,
-              color: 'var(--text)',
-              outline: 'none',
-              width: '100%',
-            }}
-          />
+            <span
+              style={{
+                fontSize: 26,
+                fontWeight: 700,
+                color: type === 'income' ? 'var(--income)' : 'var(--text)',
+              }}
+            >
+              ₹
+            </span>
+            <input
+              ref={amountInputRef}
+              type="text"
+              inputMode="decimal"
+              placeholder="0"
+              value={amountInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (/^\d*\.?\d{0,2}$/.test(val)) {
+                  setAmountInput(val);
+                  if (errors.amount) setErrors((prev) => ({ ...prev, amount: undefined }));
+                }
+              }}
+              style={{
+                flex: 1,
+                border: 'none',
+                background: 'transparent',
+                fontSize: 30,
+                fontWeight: 700,
+                color: 'var(--text)',
+                outline: 'none',
+                width: '100%',
+              }}
+            />
+          </div>
+          {errors.amount && <div className="field-error">{errors.amount}</div>}
         </div>
 
         {/* Date */}
@@ -297,25 +308,35 @@ export function QuickAddSheet({
             <button
               type="button"
               className={`chip ${date === todayIso ? 'active' : ''}`}
-              onClick={() => setDate(todayIso)}
+              onClick={() => {
+                setDate(todayIso);
+                if (errors.date) setErrors((prev) => ({ ...prev, date: undefined }));
+              }}
             >
               Today
             </button>
             <button
               type="button"
               className={`chip ${date === yesterdayIso ? 'active' : ''}`}
-              onClick={() => setDate(yesterdayIso)}
+              onClick={() => {
+                setDate(yesterdayIso);
+                if (errors.date) setErrors((prev) => ({ ...prev, date: undefined }));
+              }}
             >
               Yesterday
             </button>
             <input
               type="date"
               value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="input-field"
+              onChange={(e) => {
+                setDate(e.target.value);
+                if (errors.date) setErrors((prev) => ({ ...prev, date: undefined }));
+              }}
+              className={`input-field ${errors.date ? 'input-error' : ''}`}
               style={{ width: 'auto', flex: 1, minWidth: 135, padding: '7px 10px' }}
             />
           </div>
+          {errors.date && <div className="field-error">{errors.date}</div>}
         </div>
 
         {/* Payment Mode */}
@@ -390,7 +411,10 @@ export function QuickAddSheet({
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setCategoryId(cat.id)}
+                  onClick={() => {
+                    setCategoryId(cat.id);
+                    if (errors.category) setErrors((prev) => ({ ...prev, category: undefined }));
+                  }}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -411,6 +435,7 @@ export function QuickAddSheet({
               );
             })}
           </div>
+          {errors.category && <div className="field-error">{errors.category}</div>}
         </div>
 
         {/* Note */}
@@ -420,12 +445,16 @@ export function QuickAddSheet({
             className="input-field"
             placeholder="Note (optional, e.g., Lunch with team)"
             value={note}
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
+            }}
             onChange={(e) => setNote(e.target.value)}
             maxLength={120}
           />
         </div>
 
-        {error && (
+        {errors.form && (
           <div
             style={{
               padding: '9px 12px',
@@ -437,7 +466,7 @@ export function QuickAddSheet({
               marginBottom: 12,
             }}
           >
-            {error}
+            {errors.form}
           </div>
         )}
 

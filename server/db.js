@@ -113,6 +113,31 @@ export async function initDb() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions (category_id);
     `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS emis (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        lender TEXT NOT NULL DEFAULT '',
+        principal_paise BIGINT NOT NULL CHECK (principal_paise > 0),
+        emi_amount_paise BIGINT NOT NULL CHECK (emi_amount_paise > 0),
+        interest_rate NUMERIC(5,2) NOT NULL DEFAULT 0 CHECK (interest_rate >= 0),
+        tenure_months INTEGER NOT NULL CHECK (tenure_months > 0),
+        paid_months INTEGER NOT NULL DEFAULT 0 CHECK (paid_months >= 0),
+        due_day INTEGER NOT NULL CHECK (due_day >= 1 AND due_day <= 31),
+        start_date DATE NOT NULL,
+        reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        reminder_days_before INTEGER NOT NULL DEFAULT 1 CHECK (reminder_days_before >= 0 AND reminder_days_before <= 15),
+        last_paid_month TEXT,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_emis_user_active ON emis (user_id, is_active, due_day);
+    `);
   } finally {
     client.release();
   }

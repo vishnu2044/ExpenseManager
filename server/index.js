@@ -420,7 +420,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
       remainingDaysInMonth = daysInMonth;
     }
 
-    const [currSummaryRes, prevSummaryRes, dailyRes, recentRes] = await Promise.all([
+    const [currSummaryRes, prevSummaryRes, dailyRes, recentRes, upcomingEmisRes] = await Promise.all([
       pool.query(
         `SELECT
            COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS total_income,
@@ -455,6 +455,18 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
          WHERE t.user_id = $1 AND TO_CHAR(t.date, 'YYYY-MM') = $2
          ORDER BY t.date DESC, t.id DESC
          LIMIT 8`,
+        [req.user.id, month]
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(emi_amount_paise), 0)::bigint AS total_due,
+           COUNT(*)::int AS cnt
+         FROM emis
+         WHERE user_id = $1
+           AND is_active = TRUE
+           AND paid_months < tenure_months
+           AND TO_CHAR(start_date, 'YYYY-MM') <= $2
+           AND (last_paid_month IS NULL OR last_paid_month <> $2)`,
         [req.user.id, month]
       ),
     ]);
@@ -508,8 +520,8 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
       remainingBalancePaise,
       savingsPaise,
       savingsRatePct,
-      upcomingPaymentsPaise: 0,
-      upcomingPaymentsCount: 0,
+      upcomingPaymentsPaise: Number(upcomingEmisRes.rows[0].total_due),
+      upcomingPaymentsCount: upcomingEmisRes.rows[0].cnt,
       transactionCount: currSummaryRes.rows[0].count,
       previousMonth: {
         month: prevMonth,
@@ -1148,6 +1160,256 @@ app.get('/api/reports', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('GET /api/reports error:', err);
     res.status(500).json({ error: 'Failed to generate financial report' });
+  }
+});
+
+// EMIs (Monthly Recurring Loan Options & Reminder Schedule)
+function mapEmi(row) {
+  const emiAmountPaise = Number(row.emi_amount_paise);
+  const principalPaise = Number(row.principal_paise);
+  const tenureMonths = Number(row.tenure_months);
+  const paidMonths = Math.min(tenureMonths, Number(row.paid_months));
+  const remainingMonths = Math.max(0, tenureMonths - paidMonths);
+  const outstandingBalancePaise = remainingMonths * emiAmountPaise;
+  const progressPct = tenureMonths > 0 ? Math.round((paidMonths / tenureMonths) * 100) : 0;
+
+  return {
+    id: row.id,
+    title: row.title,
+    lender: row.lender,
+    principalPaise,
+    emiAmountPaise,
+    interestRate: Number(row.interest_rate),
+    tenureMonths,
+    paidMonths,
+    remainingMonths,
+    outstandingBalancePaise,
+    progressPct,
+    dueDay: Number(row.due_day),
+    startDate:
+      typeof row.start_date === 'string'
+        ? row.start_date.slice(0, 10)
+        : row.start_date.toISOString().slice(0, 10),
+    reminderEnabled: Boolean(row.reminder_enabled),
+    reminderDaysBefore: Number(row.reminder_days_before),
+    lastPaidMonth: row.last_paid_month ?? null,
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseEmiPayload(body) {
+  const title = String(body?.title ?? '').trim();
+  const lender = String(body?.lender ?? '').trim();
+  const emiAmountPaise = Number(body?.emiAmountPaise);
+  const tenureMonths = Number(body?.tenureMonths);
+  const paidMonths = body?.paidMonths !== undefined ? Number(body.paidMonths) : 0;
+  const rawPrincipal = body?.principalPaise;
+  const principalPaise =
+    rawPrincipal === undefined || rawPrincipal === null || rawPrincipal === ''
+      ? emiAmountPaise * tenureMonths
+      : Number(rawPrincipal);
+  const interestRate =
+    body?.interestRate === undefined || body?.interestRate === null || body?.interestRate === ''
+      ? 0
+      : Number(body.interestRate);
+  const dueDay = Number(body?.dueDay);
+  const startDate = String(body?.startDate ?? '');
+  const reminderEnabled =
+    body?.reminderEnabled !== undefined ? Boolean(body.reminderEnabled) : true;
+  const reminderDaysBefore =
+    body?.reminderDaysBefore !== undefined ? Number(body.reminderDaysBefore) : 1;
+
+  if (!title || title.length < 2) return { error: 'EMI title must be at least 2 characters' };
+  if (!Number.isInteger(emiAmountPaise) || emiAmountPaise <= 0) {
+    return { error: 'Monthly EMI amount must be greater than zero' };
+  }
+  if (!Number.isInteger(tenureMonths) || tenureMonths <= 0 || tenureMonths > 600) {
+    return { error: 'Tenure must be between 1 and 600 months' };
+  }
+  if (!Number.isInteger(paidMonths) || paidMonths < 0 || paidMonths > tenureMonths) {
+    return { error: 'Paid months must be between 0 and tenure months' };
+  }
+  if (!Number.isInteger(principalPaise) || principalPaise <= 0) {
+    return { error: 'Loan amount must be greater than zero' };
+  }
+  if (!Number.isFinite(interestRate) || interestRate < 0 || interestRate > 100) {
+    return { error: 'Interest rate must be between 0 and 100%' };
+  }
+  if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) {
+    return { error: 'Monthly due date must be between day 1 and day 31' };
+  }
+  if (!isValidIsoDate(startDate)) {
+    return { error: 'Valid start date is required' };
+  }
+  if (!Number.isInteger(reminderDaysBefore) || reminderDaysBefore < 0 || reminderDaysBefore > 15) {
+    return { error: 'Reminder days before must be between 0 and 15' };
+  }
+
+  return {
+    data: {
+      title,
+      lender,
+      principalPaise,
+      emiAmountPaise,
+      interestRate: Number(interestRate.toFixed(2)),
+      tenureMonths,
+      paidMonths,
+      dueDay,
+      startDate,
+      reminderEnabled,
+      reminderDaysBefore,
+    },
+  };
+}
+
+app.get('/api/emis', requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT * FROM emis
+       WHERE user_id = $1
+       ORDER BY is_active DESC, due_day ASC, id DESC`,
+      [req.user.id]
+    );
+    res.json(rows.map(mapEmi));
+  } catch (err) {
+    console.error('GET /api/emis error:', err);
+    res.status(500).json({ error: 'Failed to load EMIs' });
+  }
+});
+
+app.post('/api/emis', requireAuth, async (req, res) => {
+  try {
+    const parsed = parseEmiPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const d = parsed.data;
+    const isActive = d.paidMonths < d.tenureMonths;
+
+    const { rows } = await pool.query(
+      `INSERT INTO emis (
+         user_id, title, lender, principal_paise, emi_amount_paise,
+         interest_rate, tenure_months, paid_months, due_day, start_date,
+         reminder_enabled, reminder_days_before, is_active
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12, $13)
+       RETURNING *`,
+      [
+        req.user.id,
+        d.title,
+        d.lender,
+        d.principalPaise,
+        d.emiAmountPaise,
+        d.interestRate,
+        d.tenureMonths,
+        d.paidMonths,
+        d.dueDay,
+        d.startDate,
+        d.reminderEnabled,
+        d.reminderDaysBefore,
+        isActive,
+      ]
+    );
+
+    res.status(201).json(mapEmi(rows[0]));
+  } catch (err) {
+    console.error('POST /api/emis error:', err);
+    res.status(500).json({ error: 'Failed to create EMI' });
+  }
+});
+
+app.patch('/api/emis/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid EMI id' });
+    }
+
+    if (req.body?.action === 'mark_paid') {
+      const month = String(req.body?.month ?? new Date().toISOString().slice(0, 7));
+      if (!isValidMonthKey(month)) {
+        return res.status(400).json({ error: 'Invalid month format' });
+      }
+      const existingRes = await pool.query(
+        'SELECT * FROM emis WHERE id = $1 AND user_id = $2',
+        [id, req.user.id]
+      );
+      if (existingRes.rows.length === 0) {
+        return res.status(404).json({ error: 'EMI not found' });
+      }
+      const existing = existingRes.rows[0];
+      if (existing.last_paid_month === month) {
+        return res.json(mapEmi(existing));
+      }
+      const nextPaid = Math.min(existing.tenure_months, existing.paid_months + 1);
+      const nextActive = nextPaid < existing.tenure_months;
+      const { rows } = await pool.query(
+        `UPDATE emis
+         SET paid_months = $1, last_paid_month = $2, is_active = $3, updated_at = NOW()
+         WHERE id = $4 AND user_id = $5
+         RETURNING *`,
+        [nextPaid, month, nextActive, id, req.user.id]
+      );
+      return res.json(mapEmi(rows[0]));
+    }
+
+    const parsed = parseEmiPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const d = parsed.data;
+    const isActive =
+      req.body?.isActive !== undefined
+        ? Boolean(req.body.isActive) && d.paidMonths < d.tenureMonths
+        : d.paidMonths < d.tenureMonths;
+
+    const { rows } = await pool.query(
+      `UPDATE emis
+       SET title = $1, lender = $2, principal_paise = $3, emi_amount_paise = $4,
+           interest_rate = $5, tenure_months = $6, paid_months = $7, due_day = $8,
+           start_date = $9::date, reminder_enabled = $10, reminder_days_before = $11,
+           is_active = $12, updated_at = NOW()
+       WHERE id = $13 AND user_id = $14
+       RETURNING *`,
+      [
+        d.title,
+        d.lender,
+        d.principalPaise,
+        d.emiAmountPaise,
+        d.interestRate,
+        d.tenureMonths,
+        d.paidMonths,
+        d.dueDay,
+        d.startDate,
+        d.reminderEnabled,
+        d.reminderDaysBefore,
+        isActive,
+        id,
+        req.user.id,
+      ]
+    );
+
+    if (rows.length === 0) return res.status(404).json({ error: 'EMI not found' });
+    res.json(mapEmi(rows[0]));
+  } catch (err) {
+    console.error('PATCH /api/emis/:id error:', err);
+    res.status(500).json({ error: 'Failed to update EMI' });
+  }
+});
+
+app.delete('/api/emis/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid EMI id' });
+    }
+    const delRes = await pool.query(
+      'DELETE FROM emis WHERE id = $1 AND user_id = $2 RETURNING id',
+      [id, req.user.id]
+    );
+    if (delRes.rowCount === 0) return res.status(404).json({ error: 'EMI not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/emis/:id error:', err);
+    res.status(500).json({ error: 'Failed to delete EMI' });
   }
 });
 

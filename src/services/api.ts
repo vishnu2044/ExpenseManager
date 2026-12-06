@@ -2,6 +2,8 @@ import type {
   AuthResponse,
   Category,
   DashboardData,
+  EmiItem,
+  EmiPayload,
   FinancialReportData,
   PaymentMode,
   ReportPeriod,
@@ -259,6 +261,38 @@ export const api = {
 
   deleteTransaction(id: number): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/transactions/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // EMIs
+  getEmis(): Promise<EmiItem[]> {
+    return request<EmiItem[]>('/api/emis');
+  },
+
+  createEmi(payload: EmiPayload): Promise<EmiItem> {
+    return request<EmiItem>('/api/emis', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateEmi(id: number, payload: EmiPayload): Promise<EmiItem> {
+    return request<EmiItem>(`/api/emis/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  markEmiPaid(id: number, month: string): Promise<EmiItem> {
+    return request<EmiItem>(`/api/emis/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'mark_paid', month }),
+    });
+  },
+
+  deleteEmi(id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/emis/${id}`, {
       method: 'DELETE',
     });
   },

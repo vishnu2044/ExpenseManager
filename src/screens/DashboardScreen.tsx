@@ -710,7 +710,8 @@ export function DashboardScreen({
         </div>
 
         {/* Upcoming Payments Strip */}
-        <div
+        <Link
+          to="/emis"
           style={{
             marginTop: 10,
             padding: '10px 12px',
@@ -720,19 +721,21 @@ export function DashboardScreen({
             alignItems: 'center',
             justifyContent: 'space-between',
             fontSize: 12,
+            textDecoration: 'none',
+            color: 'inherit',
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--text-secondary)' }}>
             <CalendarClock size={15} color="var(--primary)" />
-            Upcoming Payments
+            Upcoming EMIs & Payments
           </span>
           <span style={{ fontWeight: 700, color: 'var(--text)' }}>
             {formatINR(data?.upcomingPaymentsPaise ?? 0)}{' '}
             <span style={{ fontWeight: 500, color: 'var(--text-muted)' }}>
-              ({data?.upcomingPaymentsCount ?? 0} scheduled)
+              ({data?.upcomingPaymentsCount ?? 0} due)
             </span>
           </span>
-        </div>
+        </Link>
       </div>
 
       {/* Visual Comparison & Pace Graph Card */}

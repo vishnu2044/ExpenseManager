@@ -90,8 +90,9 @@
   - [ ] `Auto-log` vs. `Ask before logging` (Dashboard due-entry confirmation card) + feeds **Upcoming Payments** in Phase 1's Smart Dashboard
   - [ ] Local push reminders before payment due dates (`@capacitor/local-notifications`)
 - [ ] **EMI Tracker *(High)*:**
-  - [ ] Track loans with principal, interest rate, tenure, monthly EMI amount, **outstanding loan balance**, **due dates**, and **repayment progress**
-  - [ ] Link EMI repayments to Recurring Rules and transactions
+  - [x] Track loans with principal, interest rate, tenure, monthly EMI amount, **outstanding loan balance**, **monthly due day (`1–31`)**, and **repayment progress** (`src/screens/EmisScreen.tsx` + `/api/emis`)
+  - [x] Save **monthly due-date reminder preferences** (`reminderEnabled`, `reminderDaysBefore`) and surface due EMIs in **Upcoming EMIs & Payments** on the Dashboard
+  - [ ] Trigger local push notifications on the scheduled EMI reminder date (deferred)
 - [ ] **Investment Tracker *(High)*:**
   - [ ] Dedicated portfolio ledger for **SIPs**, **Mutual Funds**, **PPF**, and other investments
   - [ ] Strictly **separated from daily expenses** so investments don't distort spending analytics (while optionally feeding net savings/SIP recurring rules)
