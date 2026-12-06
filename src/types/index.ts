@@ -162,6 +162,7 @@ export interface EmiItem {
   reminderEnabled: boolean;
   reminderDaysBefore: number;
   lastPaidMonth: string | null;
+  expenseLoggedForLastPaidMonth?: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

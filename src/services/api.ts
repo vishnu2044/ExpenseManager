@@ -284,10 +284,20 @@ export const api = {
     });
   },
 
-  markEmiPaid(id: number, month: string): Promise<EmiItem> {
+  markEmiPaid(
+    id: number,
+    payload: { month: string; date?: string; paymentMode?: PaymentMode }
+  ): Promise<EmiItem> {
     return request<EmiItem>(`/api/emis/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ action: 'mark_paid', month }),
+      body: JSON.stringify({ action: 'mark_paid', ...payload }),
+    });
+  },
+
+  unmarkEmiPaid(id: number, month: string): Promise<EmiItem> {
+    return request<EmiItem>(`/api/emis/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'unmark_paid', month }),
     });
   },
 

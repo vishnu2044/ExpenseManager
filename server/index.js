@@ -1193,10 +1193,38 @@ function mapEmi(row) {
     reminderEnabled: Boolean(row.reminder_enabled),
     reminderDaysBefore: Number(row.reminder_days_before),
     lastPaidMonth: row.last_paid_month ?? null,
+    expenseLoggedForLastPaidMonth: Boolean(row.expense_logged),
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+async function resolveEmiExpenseCategoryId(client, userId) {
+  const { rows } = await client.query(
+    `SELECT id FROM categories
+     WHERE user_id = $1 AND type = 'expense' AND is_archived = FALSE
+     ORDER BY
+       CASE
+         WHEN LOWER(name) = 'emi' THEN 0
+         WHEN LOWER(name) = 'bills' THEN 1
+         WHEN LOWER(name) = 'other' THEN 2
+         ELSE 3
+       END,
+       id ASC
+     LIMIT 1`,
+    [userId]
+  );
+  if (rows.length > 0) return rows[0].id;
+
+  const inserted = await client.query(
+    `INSERT INTO categories (user_id, name, type, icon, color, is_default)
+     VALUES ($1, 'EMI', 'expense', 'receipt', '#ef4444', FALSE)
+     ON CONFLICT (COALESCE(user_id, 0), LOWER(name), type) DO UPDATE SET is_archived = FALSE
+     RETURNING id`,
+    [userId]
+  );
+  return inserted.rows[0].id;
 }
 
 function parseEmiPayload(body) {
@@ -1267,9 +1295,17 @@ function parseEmiPayload(body) {
 app.get('/api/emis', requireAuth, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT * FROM emis
-       WHERE user_id = $1
-       ORDER BY is_active DESC, due_day ASC, id DESC`,
+      `SELECT e.*,
+              EXISTS (
+                SELECT 1 FROM transactions t
+                WHERE t.user_id = e.user_id
+                  AND t.emi_id = e.id
+                  AND e.last_paid_month IS NOT NULL
+                  AND t.emi_month = e.last_paid_month
+              ) AS expense_logged
+       FROM emis e
+       WHERE e.user_id = $1
+       ORDER BY e.is_active DESC, e.due_day ASC, e.id DESC`,
       [req.user.id]
     );
     res.json(rows.map(mapEmi));
@@ -1330,27 +1366,118 @@ app.patch('/api/emis/:id', requireAuth, async (req, res) => {
       if (!isValidMonthKey(month)) {
         return res.status(400).json({ error: 'Invalid month format' });
       }
-      const existingRes = await pool.query(
-        'SELECT * FROM emis WHERE id = $1 AND user_id = $2',
-        [id, req.user.id]
-      );
-      if (existingRes.rows.length === 0) {
-        return res.status(404).json({ error: 'EMI not found' });
+      const dateStr = isValidIsoDate(String(req.body?.date ?? ''))
+        ? String(req.body.date)
+        : new Date().toISOString().slice(0, 10);
+      const paymentMode = VALID_MODES.has(String(req.body?.paymentMode ?? ''))
+        ? String(req.body.paymentMode)
+        : 'upi';
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const existingRes = await client.query(
+          'SELECT * FROM emis WHERE id = $1 AND user_id = $2 FOR UPDATE',
+          [id, req.user.id]
+        );
+        if (existingRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'EMI not found' });
+        }
+        const existing = existingRes.rows[0];
+        let updatedRow = existing;
+
+        if (existing.last_paid_month !== month) {
+          const nextPaid = Math.min(existing.tenure_months, existing.paid_months + 1);
+          const nextActive = nextPaid < existing.tenure_months;
+          const updRes = await client.query(
+            `UPDATE emis
+             SET paid_months = $1, last_paid_month = $2, is_active = $3, updated_at = NOW()
+             WHERE id = $4 AND user_id = $5
+             RETURNING *`,
+            [nextPaid, month, nextActive, id, req.user.id]
+          );
+          updatedRow = updRes.rows[0];
+        }
+
+        const txExistsRes = await client.query(
+          'SELECT id FROM transactions WHERE user_id = $1 AND emi_id = $2 AND emi_month = $3 LIMIT 1',
+          [req.user.id, id, month]
+        );
+
+        if (txExistsRes.rows.length === 0) {
+          const categoryId = await resolveEmiExpenseCategoryId(client, req.user.id);
+          const note = existing.lender
+            ? `EMI: ${existing.title} (${existing.lender})`
+            : `EMI: ${existing.title}`;
+          await client.query(
+            `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note, emi_id, emi_month)
+             VALUES ($1, 'expense', $2, $3::date, $4, $5, $6, $7, $8)`,
+            [
+              req.user.id,
+              existing.emi_amount_paise,
+              dateStr,
+              categoryId,
+              paymentMode,
+              note,
+              id,
+              month,
+            ]
+          );
+        }
+
+        await client.query('COMMIT');
+        return res.json(mapEmi({ ...updatedRow, expense_logged: true }));
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
       }
-      const existing = existingRes.rows[0];
-      if (existing.last_paid_month === month) {
-        return res.json(mapEmi(existing));
+    }
+
+    if (req.body?.action === 'unmark_paid') {
+      const month = String(req.body?.month ?? new Date().toISOString().slice(0, 7));
+      if (!isValidMonthKey(month)) {
+        return res.status(400).json({ error: 'Invalid month format' });
       }
-      const nextPaid = Math.min(existing.tenure_months, existing.paid_months + 1);
-      const nextActive = nextPaid < existing.tenure_months;
-      const { rows } = await pool.query(
-        `UPDATE emis
-         SET paid_months = $1, last_paid_month = $2, is_active = $3, updated_at = NOW()
-         WHERE id = $4 AND user_id = $5
-         RETURNING *`,
-        [nextPaid, month, nextActive, id, req.user.id]
-      );
-      return res.json(mapEmi(rows[0]));
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const existingRes = await client.query(
+          'SELECT * FROM emis WHERE id = $1 AND user_id = $2 FOR UPDATE',
+          [id, req.user.id]
+        );
+        if (existingRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'EMI not found' });
+        }
+        const existing = existingRes.rows[0];
+        await client.query(
+          'DELETE FROM transactions WHERE user_id = $1 AND emi_id = $2 AND emi_month = $3',
+          [req.user.id, id, month]
+        );
+
+        let updatedRow = existing;
+        if (existing.last_paid_month === month) {
+          const prevPaid = Math.max(0, existing.paid_months - 1);
+          const updRes = await client.query(
+            `UPDATE emis
+             SET paid_months = $1, last_paid_month = NULL, is_active = TRUE, updated_at = NOW()
+             WHERE id = $2 AND user_id = $3
+             RETURNING *`,
+            [prevPaid, id, req.user.id]
+          );
+          updatedRow = updRes.rows[0];
+        }
+        await client.query('COMMIT');
+        return res.json(mapEmi({ ...updatedRow, expense_logged: false }));
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
     }
 
     const parsed = parseEmiPayload(req.body);

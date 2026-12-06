@@ -138,6 +138,12 @@ export async function initDb() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_emis_user_active ON emis (user_id, is_active, due_day);
     `);
+
+    await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS emi_id INTEGER REFERENCES emis(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS emi_month TEXT;`);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_transactions_emi_month ON transactions (emi_id, emi_month);
+    `);
   } finally {
     client.release();
   }

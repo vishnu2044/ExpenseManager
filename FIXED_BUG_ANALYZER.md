@@ -8,7 +8,7 @@
 
 | Total Tracked | Fixed Locally | Pending Push to Vercel | Open |
 |---|---|---|---|
-| **15** | **12** | **2** | **1** |
+| **16** | **13** | **2** | **1** |
 
 ---
 
@@ -47,3 +47,4 @@
 | **BUG-13** | **Archive / Reassign-Delete had unhandled promise rejections** | `handleArchive` and `handleReassignAndDelete` in `CategoriesScreen.tsx` lacked `try/catch` and loading state. | Added `actionBusy`, `actionError`, and `try/catch/finally` with inline error feedback in `CategoriesScreen.tsx`. | `Fixed` |
 | **BUG-14** | **Transactions filter hid archived categories & ignored reversed custom dates** | `TransactionsScreen.tsx` filtered `!c.isArchived` in the filter drawer and silently returned 0 rows when `customStart > customEnd`. | Included archived categories in filter chips and added `isInvalidCustomRange` validation message + `Clear All Filters` visibility on active search text. | `Fixed` |
 | **BUG-15** | **`formatDateGroupLabel('')` threw uncaught `RangeError: Invalid time value`** | `parseISO` + `format` in `src/utils/format.ts` ran without `isValid()` guards. | Added `isValid()` guards in `formatDateGroupLabel` and `formatMonthLabel` in `src/utils/format.ts`. | `Fixed` |
+| **BUG-16** | **Marking an EMI as paid did not add an expense transaction & couldn't be undone/dated** | `PATCH /api/emis/:id` (`mark_paid`) only incremented `paid_months` and `last_paid_month` without inserting into `transactions`, and had no undo or payment date/mode option. | Linked `transactions.emi_id` + `emi_month`, auto-inserted expense transactions inside `mark_paid`, added `unmark_paid` undo, and added "+ Add to Expenses" + payment date/mode confirmation sheet in `EmisScreen.tsx`. | `Fixed` |

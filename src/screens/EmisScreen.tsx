@@ -7,10 +7,11 @@ import {
   CreditCard,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
-import type { EmiItem } from '../types';
+import type { EmiItem, PaymentMode } from '../types';
 import { api } from '../services/api';
 import {
   formatINR,
@@ -18,6 +19,7 @@ import {
   getTodayIso,
   paiseToRupeesInput,
   parseRupeesToPaise,
+  PAYMENT_MODES,
 } from '../utils/format';
 
 interface EmisScreenProps {
@@ -69,6 +71,11 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
   const [reminderDaysBefore, setReminderDaysBefore] = useState(1);
 
   const [saving, setSaving] = useState(false);
+  const [paySheetItem, setPaySheetItem] = useState<EmiItem | null>(null);
+  const [payDate, setPayDate] = useState(getTodayIso());
+  const [payMode, setPayMode] = useState<PaymentMode>('upi');
+  const [payError, setPayError] = useState('');
+  const [payBusy, setPayBusy] = useState(false);
   const [formErrors, setFormErrors] = useState<{
     title?: string;
     emi?: string;
@@ -219,13 +226,51 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
     }
   }
 
-  async function handleMarkPaid(item: EmiItem) {
-    setBusyId(item.id);
+  function openPaySheet(item: EmiItem) {
+    setPaySheetItem(item);
+    setPayDate(getTodayIso());
+    setPayMode('upi');
+    setPayError('');
+  }
+
+  function getDueDateInCurrentMonth(dueDay: number): string {
+    const [y, m] = currentMonth.split('-').map(Number);
+    const maxDay = new Date(y, m, 0).getDate();
+    const clamped = Math.min(dueDay, maxDay);
+    return `${currentMonth}-${String(clamped).padStart(2, '0')}`;
+  }
+
+  async function handleConfirmPay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!paySheetItem) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+      setPayError('Please choose a valid payment date.');
+      return;
+    }
+    setPayBusy(true);
+    setPayError('');
     try {
-      await api.markEmiPaid(item.id, currentMonth);
+      await api.markEmiPaid(paySheetItem.id, {
+        month: currentMonth,
+        date: payDate,
+        paymentMode: payMode,
+      });
+      setPaySheetItem(null);
       onChanged();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to mark EMI paid');
+      setPayError(err instanceof Error ? err.message : 'Failed to record EMI payment');
+    } finally {
+      setPayBusy(false);
+    }
+  }
+
+  async function handleUnmarkPaid(item: EmiItem) {
+    setBusyId(item.id);
+    try {
+      await api.unmarkEmiPaid(item.id, currentMonth);
+      onChanged();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to undo EMI payment');
     } finally {
       setBusyId(null);
     }
@@ -382,30 +427,64 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
                       : 'Reminder off'}
                   </span>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     {paidThisMonth ? (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          padding: '5px 10px',
-                          borderRadius: 999,
-                          background: 'var(--income-soft)',
-                          color: 'var(--income)',
-                        }}
-                      >
-                        <CheckCircle2 size={13} /> Paid this month
-                      </span>
+                      <>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            padding: '5px 10px',
+                            borderRadius: 999,
+                            background: 'var(--income-soft)',
+                            color: 'var(--income)',
+                          }}
+                        >
+                          <CheckCircle2 size={13} /> Paid this month
+                        </span>
+                        {!item.expenseLoggedForLastPaidMonth && (
+                          <button
+                            type="button"
+                            className="chip active"
+                            style={{ padding: '5px 10px', fontSize: 11 }}
+                            disabled={busyId === item.id}
+                            onClick={() => openPaySheet(item)}
+                          >
+                            + Add to Expenses
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleUnmarkPaid(item)}
+                          disabled={busyId === item.id}
+                          title="Undo paid for this month"
+                          aria-label={`Undo ${item.title} paid status`}
+                          style={{
+                            border: 'none',
+                            background: 'var(--surface-muted)',
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
                         className="chip active"
                         style={{ padding: '5px 10px', fontSize: 12 }}
                         disabled={busyId === item.id}
-                        onClick={() => handleMarkPaid(item)}
+                        onClick={() => openPaySheet(item)}
                       >
                         <CheckCircle2 size={13} /> Mark Paid
                       </button>
@@ -795,6 +874,133 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
 
               <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving ? 'Saving...' : editing ? 'Update EMI' : 'Save Monthly EMI'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm EMI Payment & Log to Expenses Sheet */}
+      {paySheetItem && (
+        <div className="sheet-backdrop" onClick={() => setPaySheetItem(null)}>
+          <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 14,
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+                  {paySheetItem.lastPaidMonth === currentMonth
+                    ? 'Add EMI to Expenses'
+                    : 'Mark EMI Paid & Add Expense'}
+                </h2>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {paySheetItem.title} • {formatINR(paySheetItem.emiAmountPaise)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaySheetItem(null)}
+                aria-label="Close"
+                style={{
+                  border: 'none',
+                  background: 'var(--surface-muted)',
+                  width: 32,
+                  height: 32,
+                  borderRadius: 999,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPay} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  Payment Date
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`chip ${payDate === getTodayIso() ? 'active' : ''}`}
+                    onClick={() => setPayDate(getTodayIso())}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${payDate === getDueDateInCurrentMonth(paySheetItem.dueDay) ? 'active' : ''}`}
+                    onClick={() => setPayDate(getDueDateInCurrentMonth(paySheetItem.dueDay))}
+                  >
+                    Due Date ({formatDayOrdinal(paySheetItem.dueDay)})
+                  </button>
+                  <input
+                    type="date"
+                    className="input-field"
+                    style={{ width: 'auto', flex: 1, minWidth: 135, padding: '7px 10px' }}
+                    value={payDate}
+                    onChange={(e) => setPayDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  Payment Mode
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+                  {PAYMENT_MODES.map((m) => {
+                    const active = payMode === m.value;
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        onClick={() => setPayMode(m.value)}
+                        style={{
+                          padding: '8px 6px',
+                          borderRadius: 10,
+                          border: active ? '1.5px solid var(--primary)' : '1px solid var(--border)',
+                          background: active ? 'var(--primary-soft)' : 'var(--surface)',
+                          color: active ? 'var(--primary)' : 'var(--text-secondary)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {m.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {payError && (
+                <div
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--expense-soft)',
+                    color: 'var(--expense)',
+                    fontSize: 13,
+                  }}
+                >
+                  {payError}
+                </div>
+              )}
+
+              <button type="submit" className="btn btn-primary" disabled={payBusy}>
+                <CheckCircle2 size={16} />
+                {payBusy
+                  ? 'Recording...'
+                  : `Confirm & Add ${formatINR(paySheetItem.emiAmountPaise)} Expense`}
               </button>
             </form>
           </div>
