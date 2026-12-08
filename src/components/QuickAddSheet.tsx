@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { format, subDays } from 'date-fns';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { Category, PaymentMode, Transaction, TransactionType } from '../types';
 import { api } from '../services/api';
 import {
@@ -9,9 +9,45 @@ import {
   parseRupeesToPaise,
   PAYMENT_MODES,
 } from '../utils/format';
-import { CategoryIcon } from '../utils/icons';
+import { CATEGORY_COLOR_OPTIONS, CategoryIcon } from '../utils/icons';
 
 const LAST_PAYMENT_MODE_KEY = 'expense_tracker_last_payment_mode';
+
+const LOCAL_KEYWORD_MAP: { keywords: string[]; category: string; type: TransactionType }[] = [
+  { keywords: ['fuel', 'petrol', 'diesel', 'cng', 'ev charge'], category: 'Fuel', type: 'expense' },
+  { keywords: ['lunch', 'dinner', 'breakfast', 'coffee', 'tea', 'cafe', 'pizza', 'burger', 'swiggy', 'zomato', 'food', 'snack', 'restaurant', 'biryani'], category: 'Food', type: 'expense' },
+  { keywords: ['grocery', 'groceries', 'milk', 'vegetables', 'veggies', 'fruits', 'blinkit', 'zepto', 'bigbasket', 'supermarket', 'mart'], category: 'Groceries', type: 'expense' },
+  { keywords: ['electricity', 'water', 'wifi', 'broadband', 'recharge', 'bill', 'rent', 'internet', 'dth', 'mobile'], category: 'Bills', type: 'expense' },
+  { keywords: ['dress', 'shirt', 'jeans', 'shoes', 'clothes', 'clothing', 'amazon', 'flipkart', 'myntra', 'shopping', 'mall'], category: 'Shopping', type: 'expense' },
+  { keywords: ['uber', 'ola', 'auto', 'metro', 'bus', 'train', 'flight', 'cab', 'taxi', 'travel', 'ticket'], category: 'Travel', type: 'expense' },
+  { keywords: ['doctor', 'medicine', 'pharmacy', 'hospital', 'clinic', 'gym', 'health', 'medical'], category: 'Health', type: 'expense' },
+  { keywords: ['movie', 'netflix', 'spotify', 'cinema', 'game', 'concert', 'entertainment'], category: 'Entertainment', type: 'expense' },
+  { keywords: ['salary', 'payroll', 'bonus', 'stipend'], category: 'Salary', type: 'income' },
+  { keywords: ['freelance', 'client', 'consulting', 'project'], category: 'Freelance', type: 'income' },
+  { keywords: ['dividend', 'interest', 'mutual fund', 'stock', 'sip', 'investment'], category: 'Investment', type: 'income' },
+  { keywords: ['gift', 'cashback', 'reward'], category: 'Gift', type: 'income' },
+];
+
+function localCategorizeFallback(
+  note: string,
+  type: TransactionType,
+  activeCategories: Category[]
+): { matchedCategory: string | null; suggestedNewCategory: string | null } {
+  const lower = note.toLowerCase();
+  for (const rule of LOCAL_KEYWORD_MAP) {
+    if (rule.type !== type) continue;
+    if (rule.keywords.some((kw) => lower.includes(kw))) {
+      const existing = activeCategories.find(
+        (c) => c.name.toLowerCase() === rule.category.toLowerCase()
+      );
+      if (existing) {
+        return { matchedCategory: existing.name, suggestedNewCategory: null };
+      }
+      return { matchedCategory: null, suggestedNewCategory: rule.category };
+    }
+  }
+  return { matchedCategory: null, suggestedNewCategory: null };
+}
 
 interface QuickAddSheetProps {
   open: boolean;
@@ -39,6 +75,16 @@ export function QuickAddSheet({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // AI auto-categorization state
+  const [localCreatedCategories, setLocalCreatedCategories] = useState<Category[]>([]);
+  const [manualCategoryPicked, setManualCategoryPicked] = useState(false);
+  const [aiCategorizing, setAiCategorizing] = useState(false);
+  const [aiMatchedLabel, setAiMatchedLabel] = useState<string | null>(null);
+  const [suggestedNewCategory, setSuggestedNewCategory] = useState<string | null>(null);
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
+  const [addingSuggested, setAddingSuggested] = useState(false);
+
   const [errors, setErrors] = useState<{
     amount?: string;
     date?: string;
@@ -46,14 +92,19 @@ export function QuickAddSheet({
     form?: string;
   }>({});
 
+  const mergedCategories = useMemo(() => {
+    const ids = new Set(categories.map((c) => c.id));
+    return [...categories, ...localCreatedCategories.filter((c) => !ids.has(c.id))];
+  }, [categories, localCreatedCategories]);
+
   const filteredCategories = useMemo(
     () =>
-      categories.filter(
+      mergedCategories.filter(
         (c) =>
           c.type === type &&
           (!c.isArchived || (editingTransaction !== null && c.id === editingTransaction.categoryId))
       ),
-    [categories, type, editingTransaction]
+    [mergedCategories, type, editingTransaction]
   );
 
   useEffect(() => {
@@ -77,8 +128,93 @@ export function QuickAddSheet({
       setNote('');
       setCategoryId(null);
     }
+    setLocalCreatedCategories([]);
+    setManualCategoryPicked(false);
+    setAiCategorizing(false);
+    setAiMatchedLabel(null);
+    setSuggestedNewCategory(null);
+    setDismissedSuggestion(null);
     setTimeout(() => amountInputRef.current?.focus(), 80);
   }, [open, editingTransaction]);
+
+  // AI auto-categorization when amount & note are entered
+  useEffect(() => {
+    if (!open || editingTransaction) return;
+    const trimmedNote = note.trim();
+    const amountPaise = parseRupeesToPaise(amountInput);
+    if (!amountPaise || trimmedNote.length < 2) {
+      setAiMatchedLabel(null);
+      setSuggestedNewCategory(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setAiCategorizing(true);
+      try {
+        const preferredProvider =
+          localStorage.getItem('expense_tracker_ai_provider') === 'groq' ? 'groq' : 'gemini';
+        const res = await api.categorizeExpense({
+          amountRupees: amountPaise / 100,
+          note: trimmedNote,
+          type,
+          provider: preferredProvider,
+        });
+        if (cancelled) return;
+
+        if (res.matchedCategory) {
+          const match = filteredCategories.find(
+            (c) => c.name.toLowerCase() === res.matchedCategory!.toLowerCase()
+          );
+          if (match && !manualCategoryPicked) {
+            setCategoryId(match.id);
+            const providerLabel = res.provider === 'groq' ? 'Groq' : 'AI';
+            setAiMatchedLabel(`${providerLabel} matched: ${match.name}`);
+          }
+          setSuggestedNewCategory(null);
+        } else if (res.suggestedNewCategory) {
+          setAiMatchedLabel(null);
+          if (dismissedSuggestion?.toLowerCase() !== res.suggestedNewCategory.toLowerCase()) {
+            setSuggestedNewCategory(res.suggestedNewCategory);
+          }
+        }
+      } catch {
+        if (cancelled) return;
+        const fallback = localCategorizeFallback(trimmedNote, type, filteredCategories);
+        if (fallback.matchedCategory) {
+          const match = filteredCategories.find(
+            (c) => c.name.toLowerCase() === fallback.matchedCategory!.toLowerCase()
+          );
+          if (match && !manualCategoryPicked) {
+            setCategoryId(match.id);
+            setAiMatchedLabel(`Auto-matched: ${match.name}`);
+          }
+          setSuggestedNewCategory(null);
+        } else if (fallback.suggestedNewCategory) {
+          setAiMatchedLabel(null);
+          if (dismissedSuggestion?.toLowerCase() !== fallback.suggestedNewCategory.toLowerCase()) {
+            setSuggestedNewCategory(fallback.suggestedNewCategory);
+          }
+        }
+      } finally {
+        if (!cancelled) setAiCategorizing(false);
+      }
+    }, 550);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    open,
+    editingTransaction,
+    amountInput,
+    note,
+    type,
+    filteredCategories,
+    manualCategoryPicked,
+    dismissedSuggestion,
+  ]);
 
   // Keep a valid default category selected when switching between income & expense
   useEffect(() => {
@@ -96,6 +232,33 @@ export function QuickAddSheet({
 
   const todayIso = getTodayIso();
   const yesterdayIso = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+
+  async function handleAddSuggestedCategory() {
+    if (!suggestedNewCategory || addingSuggested) return;
+    setAddingSuggested(true);
+    try {
+      const color =
+        CATEGORY_COLOR_OPTIONS[filteredCategories.length % CATEGORY_COLOR_OPTIONS.length];
+      const created = await api.createCategory({
+        name: suggestedNewCategory,
+        type,
+        icon: 'circle-dot',
+        color,
+      });
+      setLocalCreatedCategories((prev) => [...prev, created]);
+      setCategoryId(created.id);
+      setManualCategoryPicked(true);
+      setSuggestedNewCategory(null);
+      setAiMatchedLabel(`Created & selected: ${created.name}`);
+      onSaved();
+    } catch (err) {
+      setErrors({
+        form: err instanceof Error ? err.message : 'Failed to create suggested category',
+      });
+    } finally {
+      setAddingSuggested(false);
+    }
+  }
 
   async function handleSave(addAnother = false) {
     const nextErrors: typeof errors = {};
@@ -145,6 +308,10 @@ export function QuickAddSheet({
         if (addAnother) {
           setAmountInput('');
           setNote('');
+          setManualCategoryPicked(false);
+          setAiMatchedLabel(null);
+          setSuggestedNewCategory(null);
+          setDismissedSuggestion(null);
           setTimeout(() => amountInputRef.current?.focus(), 60);
         } else {
           onClose();
@@ -226,7 +393,12 @@ export function QuickAddSheet({
               <button
                 key={t}
                 type="button"
-                onClick={() => setType(t)}
+                onClick={() => {
+                  setType(t);
+                  setManualCategoryPicked(false);
+                  setAiMatchedLabel(null);
+                  setSuggestedNewCategory(null);
+                }}
                 style={{
                   padding: '9px 12px',
                   borderRadius: 9,
@@ -380,8 +552,30 @@ export function QuickAddSheet({
               marginBottom: 6,
             }}
           >
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               Category
+              {aiCategorizing && (
+                <span style={{ fontSize: 11, color: 'var(--primary)', fontWeight: 500 }}>
+                  Detecting...
+                </span>
+              )}
+              {!aiCategorizing && aiMatchedLabel && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: 'var(--primary-soft)',
+                    color: 'var(--primary)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                  }}
+                >
+                  <Sparkles size={10} /> {aiMatchedLabel}
+                </span>
+              )}
             </span>
             <button
               type="button"
@@ -413,6 +607,8 @@ export function QuickAddSheet({
                   type="button"
                   onClick={() => {
                     setCategoryId(cat.id);
+                    setManualCategoryPicked(true);
+                    setAiMatchedLabel(null);
                     if (errors.category) setErrors((prev) => ({ ...prev, category: undefined }));
                   }}
                   style={{
@@ -436,6 +632,68 @@ export function QuickAddSheet({
             })}
           </div>
           {errors.category && <div className="field-error">{errors.category}</div>}
+
+          {suggestedNewCategory && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '10px 12px',
+                borderRadius: 12,
+                background: 'var(--primary-soft)',
+                border: '1px solid rgba(15, 118, 110, 0.22)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--primary)', fontWeight: 600 }}>
+                <Sparkles size={14} />
+                <span>
+                  New category: <strong>{suggestedNewCategory}</strong>
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={handleAddSuggestedCategory}
+                  disabled={addingSuggested}
+                  style={{
+                    border: 'none',
+                    borderRadius: 999,
+                    padding: '5px 10px',
+                    background: 'var(--primary)',
+                    color: '#ffffff',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {addingSuggested ? 'Adding...' : '+ Add & Select'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedSuggestion(suggestedNewCategory);
+                    setSuggestedNewCategory(null);
+                  }}
+                  style={{
+                    border: 'none',
+                    borderRadius: 999,
+                    padding: '5px 9px',
+                    background: 'var(--surface)',
+                    color: 'var(--text-secondary)',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Note */}

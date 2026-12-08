@@ -312,7 +312,7 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
         className="card"
         style={{
           padding: 16,
-          background: 'linear-gradient(135deg, #0f766e 0%, #115e59 100%)',
+          background: 'linear-gradient(135deg, #4338ca 0%, #7c3aed 100%)',
           color: '#ffffff',
           border: 'none',
         }}

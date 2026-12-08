@@ -144,7 +144,69 @@ export async function initDb() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_transactions_emi_month ON transactions (emi_id, emi_month);
     `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS ai_daily_usage (
+        usage_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        provider TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        requests_count INTEGER NOT NULL DEFAULT 0,
+        tokens_used BIGINT NOT NULL DEFAULT 0,
+        rpd_limit INTEGER,
+        rpd_remaining INTEGER,
+        tpm_limit INTEGER,
+        tpm_remaining INTEGER,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (usage_date, provider, model_id)
+      );
+    `);
   } finally {
     client.release();
+  }
+}
+
+export async function recordAiDailyUsage({
+  provider,
+  modelId,
+  tokens = 0,
+  rpdLimit = null,
+  rpdRemaining = null,
+  tpmLimit = null,
+  tpmRemaining = null,
+}) {
+  try {
+    await pool.query(
+      `INSERT INTO ai_daily_usage (
+         usage_date, provider, model_id, requests_count, tokens_used,
+         rpd_limit, rpd_remaining, tpm_limit, tpm_remaining, updated_at
+       )
+       VALUES (CURRENT_DATE, $1, $2, 1, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (usage_date, provider, model_id)
+       DO UPDATE SET
+         requests_count = ai_daily_usage.requests_count + 1,
+         tokens_used = ai_daily_usage.tokens_used + EXCLUDED.tokens_used,
+         rpd_limit = COALESCE(EXCLUDED.rpd_limit, ai_daily_usage.rpd_limit),
+         rpd_remaining = COALESCE(EXCLUDED.rpd_remaining, ai_daily_usage.rpd_remaining),
+         tpm_limit = COALESCE(EXCLUDED.tpm_limit, ai_daily_usage.tpm_limit),
+         tpm_remaining = COALESCE(EXCLUDED.tpm_remaining, ai_daily_usage.tpm_remaining),
+         updated_at = NOW()`,
+      [provider, modelId, Math.max(0, Math.round(tokens)), rpdLimit, rpdRemaining, tpmLimit, tpmRemaining]
+    );
+  } catch (err) {
+    console.warn('recordAiDailyUsage warning:', err.message);
+  }
+}
+
+export async function getTodayAiUsage(provider) {
+  try {
+    const { rows } = await pool.query(
+      `SELECT model_id, requests_count, tokens_used, rpd_limit, rpd_remaining, tpm_limit, tpm_remaining
+       FROM ai_daily_usage
+       WHERE usage_date = CURRENT_DATE AND provider = $1`,
+      [provider]
+    );
+    return rows;
+  } catch {
+    return [];
   }
 }

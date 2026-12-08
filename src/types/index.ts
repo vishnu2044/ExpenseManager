@@ -181,3 +181,71 @@ export interface EmiPayload {
   reminderEnabled: boolean;
   reminderDaysBefore: number;
 }
+
+export type AiProvider = 'gemini' | 'groq';
+
+export type AiModelStatus = 'available' | 'rotating' | 'cooldown' | 'exhausted' | 'unavailable';
+
+export type AiChatScope = 'auto' | 'this_month' | 'last_month' | 'none';
+
+export interface AiTokenUsage {
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface AiModelInfo {
+  id: string;
+  displayName: string;
+  status: AiModelStatus;
+  rpmUsed: number;
+  rpmLimit: number;
+  rpdUsed: number;
+  rpdLimit: number;
+  rpdRemaining?: number;
+  tpmLimit?: number;
+  tpmRemaining?: number | null;
+  resetRequests?: string | null;
+  resetTokens?: string | null;
+  tokensToday: number;
+  cooldownSecondsRemaining: number;
+  lastError: string | null;
+}
+
+export interface AiModelsResponse {
+  configured: boolean;
+  models: AiModelInfo[];
+  gemini?: {
+    configured: boolean;
+    models: AiModelInfo[];
+  };
+  groq?: {
+    configured: boolean;
+    models: AiModelInfo[];
+  };
+}
+
+export interface AiChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  provider?: AiProvider;
+  modelUsed?: string;
+  usage?: AiTokenUsage;
+  contextSummary?: string;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  provider?: AiProvider;
+  modelUsed: string;
+  usage?: AiTokenUsage;
+  contextSummary?: string;
+}
+
+export interface AiCategorizeResponse {
+  matchedCategory: string | null;
+  suggestedNewCategory: string | null;
+  confidence: number;
+  modelUsed: string;
+  provider?: AiProvider;
+}

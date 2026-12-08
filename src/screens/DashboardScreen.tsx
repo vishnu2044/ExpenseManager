@@ -394,7 +394,7 @@ export function DashboardScreen({
               height: 38,
               borderRadius: 999,
               border: 'none',
-              background: 'var(--primary)',
+              background: 'linear-gradient(135deg, var(--indigo) 0%, var(--primary) 100%)',
               color: '#ffffff',
               fontSize: 15,
               fontWeight: 800,
@@ -505,8 +505,8 @@ export function DashboardScreen({
         style={{
           padding: 18,
           background: overLimit
-            ? 'linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%)'
-            : 'linear-gradient(135deg, #0f766e 0%, #115e59 100%)',
+            ? 'linear-gradient(135deg, #991b1b 0%, #be123c 100%)'
+            : 'linear-gradient(135deg, #0f766e 0%, #4338ca 100%)',
           color: '#ffffff',
           border: 'none',
         }}
@@ -623,7 +623,7 @@ export function DashboardScreen({
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           {/* Income */}
-          <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+          <div style={{ padding: 11, borderRadius: 12, background: '#ecfdf5', border: '1px solid #a7f3d0' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
                 <ArrowDownLeft size={13} color="var(--income)" /> Income
@@ -649,7 +649,7 @@ export function DashboardScreen({
           </div>
 
           {/* Expenses */}
-          <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+          <div style={{ padding: 11, borderRadius: 12, background: '#fff1f2', border: '1px solid #fecdd3' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
                 <ArrowUpRight size={13} color="var(--expense)" /> Expenses
@@ -675,15 +675,15 @@ export function DashboardScreen({
           </div>
 
           {/* Remaining Balance */}
-          <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
-            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+          <div style={{ padding: 11, borderRadius: 12, background: 'var(--sky-soft)', border: '1px solid #bae6fd' }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--sky)' }}>
               Remaining Balance
             </div>
             <div
               style={{
                 fontSize: 17,
                 fontWeight: 800,
-                color: (data?.remainingBalancePaise ?? 0) >= 0 ? 'var(--text)' : 'var(--expense)',
+                color: (data?.remainingBalancePaise ?? 0) >= 0 ? '#0369a1' : 'var(--expense)',
                 marginTop: 4,
               }}
             >
@@ -692,18 +692,18 @@ export function DashboardScreen({
           </div>
 
           {/* Savings */}
-          <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+          <div style={{ padding: 11, borderRadius: 12, background: 'var(--violet-soft)', border: '1px solid #ddd6fe' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                <PiggyBank size={13} color="var(--primary)" /> Savings
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--violet)' }}>
+                <PiggyBank size={13} color="var(--violet)" /> Savings
               </span>
               {data && data.totalIncomePaise > 0 && (
-                <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--primary)' }}>
+                <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--violet)' }}>
                   {Math.max(0, data.savingsRatePct)}%
                 </span>
               )}
             </div>
-            <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--primary)', marginTop: 4 }}>
+            <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--violet)', marginTop: 4 }}>
               {formatINR(data?.savingsPaise ?? 0)}
             </div>
           </div>
@@ -716,17 +716,18 @@ export function DashboardScreen({
             marginTop: 10,
             padding: '10px 12px',
             borderRadius: 12,
-            background: 'var(--surface-muted)',
+            background: 'var(--amber-soft)',
+            border: '1px solid #fde68a',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             fontSize: 12,
             textDecoration: 'none',
-            color: 'inherit',
+            color: '#92400e',
           }}
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--text-secondary)' }}>
-            <CalendarClock size={15} color="var(--primary)" />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: '#92400e' }}>
+            <CalendarClock size={15} color="var(--amber)" />
             Upcoming EMIs & Payments
           </span>
           <span style={{ fontWeight: 700, color: 'var(--text)' }}>

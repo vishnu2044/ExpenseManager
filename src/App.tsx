@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
-import { BarChart3, CreditCard, Home, ListFilter, Plus, Tags } from 'lucide-react';
+import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BarChart3, CreditCard, Home, Menu, Plus, Sparkles } from 'lucide-react';
 import type { Category, Transaction, UserProfile } from './types';
 import { api, authStorage, setUnauthorizedHandler } from './services/api';
 import { AuthScreen } from './components/AuthScreen';
-import { ProfileSheet } from './components/ProfileSheet';
 import { QuickAddSheet } from './components/QuickAddSheet';
+import { SideNavDrawer } from './components/SideNavDrawer';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { TransactionsScreen } from './screens/TransactionsScreen';
 import { CategoriesScreen } from './screens/CategoriesScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
 import { EmisScreen } from './screens/EmisScreen';
+import { AiChatScreen } from './screens/AiChatScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+import { AiChatProvider, useAiChat } from './context/AiChatContext';
 
 interface AppLayoutProps {
   user: UserProfile;
@@ -21,11 +24,21 @@ interface AppLayoutProps {
 
 function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { sending: aiSending, hasUnreadReply, markReplyRead } = useAiChat();
   const [categories, setCategories] = useState<Category[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+
+  useEffect(() => {
+    if (location.pathname === '/ai' && hasUnreadReply) {
+      markReplyRead();
+    }
+  }, [location.pathname, hasUnreadReply, markReplyRead]);
+
+  const showAddFab = location.pathname === '/' || location.pathname === '/transactions';
 
   const loadCategories = useCallback(() => {
     api
@@ -54,6 +67,56 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
 
   return (
     <div className="app-shell">
+      {aiSending && location.pathname !== '/ai' && (
+        <button
+          type="button"
+          className="ai-bg-pill"
+          onClick={() => navigate('/ai')}
+          aria-label="AI is working in background, tap to open chat"
+        >
+          <span className="ai-pulse-dot" aria-hidden="true" />
+          <span>AI is working in background...</span>
+        </button>
+      )}
+      {location.pathname !== '/' && (
+        <div className="global-menu-bar">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open side navigation"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              border: '1px solid var(--border)',
+              background: 'var(--surface)',
+              borderRadius: 999,
+              padding: '4px 12px 4px 4px',
+              cursor: 'pointer',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <span
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 999,
+                background: 'linear-gradient(135deg, var(--indigo) 0%, var(--primary) 100%)',
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 800,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {user.name.slice(0, 1).toUpperCase()}
+            </span>
+            <Menu size={15} color="var(--text-secondary)" />
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>Menu</span>
+          </button>
+        </div>
+      )}
       <Routes>
         <Route
           path="/"
@@ -63,7 +126,7 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
               refreshKey={refreshKey}
               onQuickAdd={openQuickAdd}
               onEditTransaction={openEditTransaction}
-              onOpenProfile={() => setProfileOpen(true)}
+              onOpenProfile={() => setDrawerOpen(true)}
               onLockApp={onLock}
             />
           }
@@ -89,19 +152,69 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
           path="/emis"
           element={<EmisScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
         />
+        <Route path="/ai" element={<AiChatScreen categories={categories} />} />
+        <Route
+          path="/settings"
+          element={
+            <SettingsScreen
+              user={user}
+              onUpdated={(updated) => {
+                onUserUpdated(updated);
+                triggerRefresh();
+              }}
+              onLock={onLock}
+              onSignOut={onSignOut}
+            />
+          }
+        />
       </Routes>
 
-      {/* Floating Quick-Add Button */}
-      <button
-        type="button"
-        className="fab-add"
-        onClick={openQuickAdd}
-        aria-label="Quick add transaction"
-      >
-        <Plus size={26} />
-      </button>
+      {/* Floating AI Chat Button */}
+      {location.pathname !== '/ai' && (
+        <button
+          type="button"
+          className={`fab-ai ${!showAddFab ? 'fab-ai--alone' : ''} ${
+            aiSending ? 'fab-ai--working' : hasUnreadReply ? 'fab-ai--answered' : ''
+          }`}
+          onClick={() => navigate('/ai')}
+          aria-label={
+            hasUnreadReply
+              ? 'AI answered — tap to view'
+              : aiSending
+                ? 'AI is working in background'
+                : 'Open AI Chat'
+          }
+          title={hasUnreadReply ? 'AI answered!' : 'AI Assistant'}
+        >
+          <Sparkles size={22} />
+          {(aiSending || hasUnreadReply) && (
+            <span
+              className="ai-pulse-dot"
+              style={{
+                position: 'absolute',
+                top: 3,
+                right: 3,
+                background: hasUnreadReply ? '#fde047' : '#ffffff',
+              }}
+              aria-hidden="true"
+            />
+          )}
+        </button>
+      )}
 
-      {/* Bottom Navigation */}
+      {/* Floating Quick-Add Button (Home & Transactions only) */}
+      {showAddFab && (
+        <button
+          type="button"
+          className="fab-add"
+          onClick={openQuickAdd}
+          aria-label="Quick add transaction"
+        >
+          <Plus size={26} />
+        </button>
+      )}
+
+      {/* Floating Rounded Bottom Navigation (Home, Reports, EMIs) */}
       <nav className="bottom-nav" aria-label="Main navigation">
         <NavLink
           to="/"
@@ -110,20 +223,6 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         >
           <Home size={20} />
           <span>Home</span>
-        </NavLink>
-        <NavLink
-          to="/transactions"
-          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-        >
-          <ListFilter size={20} />
-          <span>Transactions</span>
-        </NavLink>
-        <NavLink
-          to="/categories"
-          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-        >
-          <Tags size={20} />
-          <span>Categories</span>
         </NavLink>
         <NavLink
           to="/reports"
@@ -151,23 +250,14 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         onManageCategories={() => navigate('/categories')}
       />
 
-      {/* Profile & Security Sheet */}
-      <ProfileSheet
-        open={profileOpen}
+      {/* Side Navigation Drawer */}
+      <SideNavDrawer
+        open={drawerOpen}
         user={user}
-        onClose={() => setProfileOpen(false)}
-        onUpdated={(updated) => {
-          onUserUpdated(updated);
-          triggerRefresh();
-        }}
-        onLock={() => {
-          setProfileOpen(false);
-          onLock();
-        }}
-        onSignOut={() => {
-          setProfileOpen(false);
-          onSignOut();
-        }}
+        aiSending={aiSending}
+        onClose={() => setDrawerOpen(false)}
+        onLock={onLock}
+        onSignOut={onSignOut}
       />
     </div>
   );
@@ -245,12 +335,14 @@ export default function App() {
 
   return (
     <BrowserRouter>
-      <AppLayout
-        user={user}
-        onUserUpdated={setUser}
-        onLock={handleLock}
-        onSignOut={handleSignOut}
-      />
+      <AiChatProvider userId={user.id}>
+        <AppLayout
+          user={user}
+          onUserUpdated={setUser}
+          onLock={handleLock}
+          onSignOut={handleSignOut}
+        />
+      </AiChatProvider>
     </BrowserRouter>
   );
 }

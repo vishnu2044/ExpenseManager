@@ -390,7 +390,7 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
           {/* Summary Grid */}
           <div className="card" style={{ padding: 14 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+              <div style={{ padding: 11, borderRadius: 12, background: '#ecfdf5', border: '1px solid #a7f3d0' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
                   <ArrowDownLeft size={13} color="var(--income)" /> Total Income
                 </div>
@@ -399,7 +399,7 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                 </div>
               </div>
 
-              <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+              <div style={{ padding: 11, borderRadius: 12, background: '#fff1f2', border: '1px solid #fecdd3' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
                   <ArrowUpRight size={13} color="var(--expense)" /> Total Expenses
                 </div>
@@ -408,13 +408,13 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                 </div>
               </div>
 
-              <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
+              <div style={{ padding: 11, borderRadius: 12, background: 'var(--violet-soft)', border: '1px solid #ddd6fe' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                    <PiggyBank size={13} color="var(--primary)" /> Net Savings
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--violet)' }}>
+                    <PiggyBank size={13} color="var(--violet)" /> Net Savings
                   </span>
                   {report.totalIncomePaise > 0 && (
-                    <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--primary)' }}>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--violet)' }}>
                       {report.savingsRatePct}%
                     </span>
                   )}
@@ -423,7 +423,7 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                   style={{
                     fontSize: 17,
                     fontWeight: 800,
-                    color: report.netSavingsPaise >= 0 ? 'var(--primary)' : 'var(--expense)',
+                    color: report.netSavingsPaise >= 0 ? 'var(--violet)' : 'var(--expense)',
                     marginTop: 4,
                   }}
                 >
@@ -431,11 +431,11 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                 </div>
               </div>
 
-              <div style={{ padding: 11, borderRadius: 12, background: 'var(--bg)' }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              <div style={{ padding: 11, borderRadius: 12, background: 'var(--sky-soft)', border: '1px solid #bae6fd' }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--sky)' }}>
                   Avg Daily Spend
                 </div>
-                <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--text)', marginTop: 4 }}>
+                <div style={{ fontSize: 17, fontWeight: 800, color: '#0369a1', marginTop: 4 }}>
                   {formatINR(report.averageDailyExpensePaise)}
                 </div>
               </div>

@@ -3,6 +3,16 @@ import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import { initDb, pool, seedDefaultCategoriesForUser } from './db.js';
+import {
+  generateWithFallback,
+  getModelAvailability,
+  isGeminiConfigured,
+} from './gemini.js';
+import {
+  chatWithGroq,
+  getGroqModelAvailability,
+  isGroqConfigured,
+} from './groq.js';
 
 dotenv.config({ path: new URL('./.env', import.meta.url) });
 
@@ -359,6 +369,28 @@ app.patch('/api/auth/profile', requireAuth, async (req, res) => {
     if (req.body.biometricEnabled !== undefined) {
       params.push(Boolean(req.body.biometricEnabled));
       updates.push(`biometric_enabled = $${params.length}`);
+    }
+
+    if (req.body.phone !== undefined) {
+      const nextPhone = normalizePhone(req.body.phone);
+      if (!nextPhone) {
+        return res.status(400).json({ error: 'Enter a valid 10 to 15 digit mobile number' });
+      }
+      if (nextPhone !== req.user.phone) {
+        const currentPin = String(req.body.currentPin ?? '');
+        if (!verifyPin(currentPin, req.user.pin_salt, req.user.pin_hash)) {
+          return res.status(401).json({ error: 'Current PIN is required to change mobile number' });
+        }
+        const existingPhone = await pool.query(
+          'SELECT id FROM users WHERE phone = $1 AND id <> $2',
+          [nextPhone, req.user.id]
+        );
+        if (existingPhone.rows.length > 0) {
+          return res.status(409).json({ error: 'This mobile number is already registered' });
+        }
+        params.push(nextPhone);
+        updates.push(`phone = $${params.length}`);
+      }
     }
 
     if (req.body.newPin !== undefined) {
@@ -1537,6 +1569,527 @@ app.delete('/api/emis/:id', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('DELETE /api/emis/:id error:', err);
     res.status(500).json({ error: 'Failed to delete EMI' });
+  }
+});
+
+// ---------------- AI (Gemini Free API) ----------------
+
+const CATEGORY_ALIAS_MAP = {
+  petrol: 'Fuel',
+  diesel: 'Fuel',
+  cng: 'Fuel',
+  gas: 'Fuel',
+  lunch: 'Food',
+  dinner: 'Food',
+  breakfast: 'Food',
+  coffee: 'Food',
+  tea: 'Food',
+  swiggy: 'Food',
+  zomato: 'Food',
+  restaurant: 'Food',
+  grocery: 'Groceries',
+  vegetables: 'Groceries',
+  milk: 'Groceries',
+  blinkit: 'Groceries',
+  zepto: 'Groceries',
+  electricity: 'Bills',
+  wifi: 'Bills',
+  broadband: 'Bills',
+  recharge: 'Bills',
+  rent: 'Bills',
+  dress: 'Shopping',
+  shirt: 'Shopping',
+  clothes: 'Shopping',
+  shoes: 'Shopping',
+  amazon: 'Shopping',
+  flipkart: 'Shopping',
+  uber: 'Travel',
+  ola: 'Travel',
+  cab: 'Travel',
+  metro: 'Travel',
+  flight: 'Travel',
+  doctor: 'Health',
+  medicine: 'Health',
+  pharmacy: 'Health',
+  gym: 'Health',
+  movie: 'Entertainment',
+  netflix: 'Entertainment',
+  spotify: 'Entertainment',
+  salary: 'Salary',
+};
+
+function resolveChatDateRange(lowerMsg, scope) {
+  const now = new Date();
+  const fmt = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  if (scope === 'last_month' || (scope === 'auto' && /\blast\s+month\b|\bprevious\s+month\b/.test(lowerMsg))) {
+    const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const last = new Date(now.getFullYear(), now.getMonth(), 0);
+    return {
+      label: `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, '0')}`,
+      startDate: fmt(first),
+      endDate: fmt(last),
+    };
+  }
+
+  if (scope === 'auto') {
+    if (/\btoday\b/.test(lowerMsg)) {
+      const t = fmt(now);
+      return { label: `Today (${t})`, startDate: t, endDate: t };
+    }
+    if (/\byesterday\b/.test(lowerMsg)) {
+      const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      const yStr = fmt(y);
+      return { label: `Yesterday (${yStr})`, startDate: yStr, endDate: yStr };
+    }
+    if (/\bthis\s+week\b/.test(lowerMsg)) {
+      const day = now.getDay();
+      const diffToMon = day === 0 ? -6 : 1 - day;
+      const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon);
+      const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+      return { label: 'This Week', startDate: fmt(mon), endDate: fmt(sun) };
+    }
+    if (/\bthis\s+year\b|\byearly\b/.test(lowerMsg)) {
+      const yr = now.getFullYear();
+      return { label: `Year ${yr}`, startDate: `${yr}-01-01`, endDate: `${yr}-12-31` };
+    }
+  }
+
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return {
+    label: `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, '0')}`,
+    startDate: fmt(first),
+    endDate: fmt(last),
+  };
+}
+
+async function buildFilteredExpenseContext(userId, latestMessage, options = {}) {
+  const scope = ['auto', 'this_month', 'last_month', 'none'].includes(options.scope)
+    ? options.scope
+    : 'auto';
+
+  if (scope === 'none') {
+    return { contextText: '', contextSummary: 'No financial data sent' };
+  }
+
+  const lowerMsg = latestMessage.toLowerCase();
+  const range = resolveChatDateRange(lowerMsg, scope);
+  const pinnedCategory =
+    typeof options.categoryFilter === 'string' && options.categoryFilter.trim()
+      ? options.categoryFilter.trim()
+      : null;
+
+  // 1. EMI-only intent
+  if (!pinnedCategory && /\b(emi|emis|loan|loans|installment|installments)\b/.test(lowerMsg)) {
+    const { rows: emis } = await pool.query(
+      `SELECT title, emi_amount_paise, due_day, paid_months, tenure_months, last_paid_month
+       FROM emis
+       WHERE user_id = $1 AND is_active = TRUE
+       ORDER BY due_day ASC`,
+      [userId]
+    );
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const lines = emis.map(
+      (e) =>
+        `${e.title}: ₹${(Number(e.emi_amount_paise) / 100).toFixed(0)}/mo | due ${e.due_day}th | ${e.paid_months}/${e.tenure_months} paid | ${
+          e.last_paid_month === monthKey ? 'paid' : 'due'
+        }`
+    );
+    return {
+      contextText: lines.length > 0 ? `Active EMIs:\n${lines.join('\n')}` : 'Active EMIs: None',
+      contextSummary: `Filtered: Active EMIs (${emis.length})`,
+    };
+  }
+
+  // 2. Detect category from pinned filter or user message
+  const { rows: catRows } = await pool.query(
+    `SELECT id, name, type FROM categories WHERE user_id = $1 AND is_archived = FALSE`,
+    [userId]
+  );
+
+  let matchedCat = null;
+  if (pinnedCategory) {
+    matchedCat = catRows.find((c) => c.name.toLowerCase() === pinnedCategory.toLowerCase()) || null;
+  }
+  if (!matchedCat && scope === 'auto') {
+    matchedCat = catRows.find((c) => new RegExp(`\\b${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lowerMsg)) || null;
+    if (!matchedCat) {
+      for (const [alias, targetName] of Object.entries(CATEGORY_ALIAS_MAP)) {
+        if (new RegExp(`\\b${alias}\\b`, 'i').test(lowerMsg)) {
+          matchedCat = catRows.find((c) => c.name.toLowerCase() === targetName.toLowerCase()) || null;
+          if (matchedCat) break;
+        }
+      }
+    }
+  }
+
+  const wantsList = /\b(list|show|entries|transactions|when|details|history|recent)\b/.test(lowerMsg);
+
+  // 3. Category-filtered minimal query (saves maximum tokens!)
+  if (matchedCat) {
+    const aggRes = await pool.query(
+      `SELECT COALESCE(SUM(amount_paise), 0) AS total_paise, COUNT(*) AS cnt
+       FROM transactions
+       WHERE user_id = $1 AND category_id = $2 AND date >= $3 AND date <= $4`,
+      [userId, matchedCat.id, range.startDate, range.endDate]
+    );
+    const totalInr = (Number(aggRes.rows[0]?.total_paise || 0) / 100).toFixed(2);
+    const count = Number(aggRes.rows[0]?.cnt || 0);
+
+    const parts = [`Period: ${range.label} | Category: ${matchedCat.name} (${matchedCat.type}) | Total: ₹${totalInr} | Entries: ${count}`];
+
+    if (wantsList && count > 0) {
+      const listRes = await pool.query(
+        `SELECT date::text AS date, amount_paise, payment_mode, note
+         FROM transactions
+         WHERE user_id = $1 AND category_id = $2 AND date >= $3 AND date <= $4
+         ORDER BY date DESC, id DESC
+         LIMIT 10`,
+        [userId, matchedCat.id, range.startDate, range.endDate]
+      );
+      parts.push(
+        'Entries:\n' +
+          listRes.rows
+            .map(
+              (r) =>
+                `${r.date} | ₹${(Number(r.amount_paise) / 100).toFixed(0)} | ${r.payment_mode}${
+                  r.note ? ` | ${r.note}` : ''
+                }`
+            )
+            .join('\n')
+      );
+    }
+
+    return {
+      contextText: parts.join('\n'),
+      contextSummary: `Filtered: ${matchedCat.name} · ${range.label}`,
+    };
+  }
+
+  // 4. Period summary (1-line totals + top 5 categories; optional recent 8 rows only if asked)
+  const [totalsRes, topCatsRes] = await Promise.all([
+    pool.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0) AS income_paise,
+         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0) AS expense_paise,
+         COUNT(*) AS tx_count
+       FROM transactions
+       WHERE user_id = $1 AND date >= $2 AND date <= $3`,
+      [userId, range.startDate, range.endDate]
+    ),
+    pool.query(
+      `SELECT c.name, SUM(t.amount_paise) AS total_paise, COUNT(*) AS cnt
+       FROM transactions t
+       JOIN categories c ON c.id = t.category_id
+       WHERE t.user_id = $1 AND t.type = 'expense' AND t.date >= $2 AND t.date <= $3
+       GROUP BY c.name
+       ORDER BY total_paise DESC
+       LIMIT 5`,
+      [userId, range.startDate, range.endDate]
+    ),
+  ]);
+
+  const totals = totalsRes.rows[0] || {};
+  const inc = (Number(totals.income_paise || 0) / 100).toFixed(0);
+  const exp = (Number(totals.expense_paise || 0) / 100).toFixed(0);
+  const net = ((Number(totals.income_paise || 0) - Number(totals.expense_paise || 0)) / 100).toFixed(0);
+  const topCats = topCatsRes.rows
+    .map((r) => `${r.name}: ₹${(Number(r.total_paise) / 100).toFixed(0)} (${r.cnt})`)
+    .join(', ');
+
+  const lines = [
+    `Period: ${range.label} | Income: ₹${inc} | Expenses: ₹${exp} | Net: ₹${net} | Tx: ${totals.tx_count || 0}`,
+    topCats ? `Top Expenses: ${topCats}` : 'Top Expenses: None',
+  ];
+
+  if (wantsList) {
+    const recentRes = await pool.query(
+      `SELECT t.date::text AS date, t.type, t.amount_paise, c.name AS category_name, t.note
+       FROM transactions t
+       JOIN categories c ON c.id = t.category_id
+       WHERE t.user_id = $1 AND t.date >= $2 AND t.date <= $3
+       ORDER BY t.date DESC, t.id DESC
+       LIMIT 8`,
+      [userId, range.startDate, range.endDate]
+    );
+    if (recentRes.rows.length > 0) {
+      lines.push(
+        'Recent:\n' +
+          recentRes.rows
+            .map(
+              (r) =>
+                `${r.date} | ${r.type} | ₹${(Number(r.amount_paise) / 100).toFixed(0)} | ${r.category_name}${
+                  r.note ? ` | ${r.note}` : ''
+                }`
+            )
+            .join('\n')
+      );
+    }
+  }
+
+  return {
+    contextText: lines.join('\n'),
+    contextSummary: `Filtered: Summary · ${range.label}`,
+  };
+}
+
+app.get('/api/ai/models', requireAuth, async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === 'true';
+    const [geminiModels, groqModels] = await Promise.all([
+      getModelAvailability(forceRefresh),
+      getGroqModelAvailability(forceRefresh),
+    ]);
+    const geminiInfo = { configured: isGeminiConfigured(), models: geminiModels };
+    const groqInfo = { configured: isGroqConfigured(), models: groqModels };
+    const active = req.query.provider === 'groq' ? groqInfo : geminiInfo;
+
+    res.json({
+      configured: active.configured,
+      models: active.models,
+      gemini: geminiInfo,
+      groq: groqInfo,
+    });
+  } catch (err) {
+    console.error('GET /api/ai/models error:', err);
+    res.status(500).json({ error: 'Failed to inspect AI model availability' });
+  }
+});
+
+app.post('/api/ai/chat', requireAuth, async (req, res) => {
+  try {
+    const provider = req.body?.provider === 'groq' ? 'groq' : 'gemini';
+
+    if (provider === 'groq' && !isGroqConfigured()) {
+      return res.status(503).json({
+        error: 'GROQ_API_KEY is not configured on the server.',
+      });
+    }
+    if (provider === 'gemini' && !isGeminiConfigured()) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+    }
+
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const messages = rawMessages
+      .filter(
+        (m) =>
+          m &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0
+      )
+      .slice(-6); // Trim history to last 6 turns to minimize token usage
+
+    if (messages.length === 0 || messages[messages.length - 1].role !== 'user') {
+      return res.status(400).json({ error: 'At least one user message is required.' });
+    }
+
+    const scope = req.body?.includeExpenseContext === false ? 'none' : req.body?.scope || 'auto';
+    const categoryFilter = req.body?.categoryFilter || null;
+    const latestUserMsg = messages[messages.length - 1].content.trim();
+
+    const { contextText, contextSummary } = await buildFilteredExpenseContext(
+      req.user.id,
+      latestUserMsg,
+      { scope, categoryFilter }
+    );
+
+    let systemText =
+      'You are a concise personal finance assistant in ExpenseTracker. Use ₹ for Indian Rupees. Answer directly using only the provided filtered data; never invent numbers.';
+
+    if (contextText) {
+      systemText += `\n\n${contextText}`;
+    }
+
+    let result;
+    if (provider === 'groq') {
+      result = await chatWithGroq({
+        systemText,
+        messages,
+        temperature: 0.35,
+        maxTokens: 512,
+      });
+    } else {
+      const contents = messages.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content.trim() }],
+      }));
+
+      result = await generateWithFallback({
+        systemInstruction: {
+          parts: [{ text: systemText }],
+        },
+        contents,
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 512,
+        },
+      });
+    }
+
+    res.json({
+      reply: result.text,
+      modelUsed: result.modelUsed,
+      provider,
+      usage: result.usage,
+      rateLimits: result.rateLimits ?? null,
+      contextSummary,
+    });
+  } catch (err) {
+    console.error('POST /api/ai/chat error:', err);
+    const status = err.status || 500;
+    res.status(status).json({
+      error: err.message || 'Failed to generate AI chat response',
+    });
+  }
+});
+
+app.post('/api/ai/categorize-expense', requireAuth, async (req, res) => {
+  try {
+    const requestedProvider = req.body?.provider === 'groq' ? 'groq' : 'gemini';
+    const hasGemini = isGeminiConfigured();
+    const hasGroq = isGroqConfigured();
+
+    if (!hasGemini && !hasGroq) {
+      return res.status(503).json({
+        error: 'Neither GEMINI_API_KEY nor GROQ_API_KEY is configured on the server.',
+      });
+    }
+
+    const note = String(req.body?.note ?? '').trim();
+    const type = VALID_TYPES.has(req.body?.type) ? req.body.type : 'expense';
+    const amountRupees = Number(req.body?.amountRupees ?? 0);
+
+    if (!note) {
+      return res.status(400).json({ error: 'Note is required for categorization.' });
+    }
+
+    const { rows: catRows } = await pool.query(
+      `SELECT name FROM categories
+       WHERE user_id = $1 AND type = $2 AND is_archived = FALSE
+       ORDER BY id ASC`,
+      [req.user.id, type]
+    );
+    const categoryNames = catRows.map((r) => r.name);
+
+    const prompt = [
+      `Categorize this ${type} transaction.`,
+      `Note: "${note}"`,
+      Number.isFinite(amountRupees) && amountRupees > 0 ? `Amount: ₹${amountRupees}` : '',
+      `Existing active ${type} categories: ${categoryNames.length > 0 ? categoryNames.join(', ') : 'None'}`,
+      '',
+      'Return ONLY a JSON object with keys: matchedCategory (string or null), suggestedNewCategory (string or null), confidence (number 0 to 1).',
+      'Rules:',
+      '1. If one of the existing categories is a clear, natural match, set matchedCategory to that EXACT existing category name and suggestedNewCategory to null.',
+      '2. Only if NONE of the existing categories fit well (for example, "dress" or "shirt" when only Food/Fuel/Bills/etc. exist, or "Shopping" does not exist; or a distinct niche like "Pets", "Clothing", "Rent", "Coffee", "Subscriptions"), set matchedCategory to null and suggestedNewCategory to a concise 1-2 word Title Case category name.',
+      '3. Set confidence between 0 and 1.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const runGemini = async () => {
+      const r = await generateWithFallback({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              matchedCategory: { type: 'STRING', nullable: true },
+              suggestedNewCategory: { type: 'STRING', nullable: true },
+              confidence: { type: 'NUMBER' },
+            },
+            required: ['matchedCategory', 'suggestedNewCategory', 'confidence'],
+          },
+        },
+      });
+      return { ...r, provider: 'gemini' };
+    };
+
+    const runGroq = async () => {
+      const r = await chatWithGroq({
+        systemText: 'You are a transaction categorization assistant. Output valid JSON only.',
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.1,
+        maxTokens: 150,
+        jsonMode: true,
+      });
+      return { ...r, provider: 'groq' };
+    };
+
+    const order =
+      requestedProvider === 'groq'
+        ? [hasGroq ? runGroq : null, hasGemini ? runGemini : null].filter(Boolean)
+        : [hasGemini ? runGemini : null, hasGroq ? runGroq : null].filter(Boolean);
+
+    let result = null;
+    let lastErr = null;
+    for (const fn of order) {
+      try {
+        result = await fn();
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (!result) {
+      throw lastErr || new Error('Failed to categorize expense');
+    }
+
+    const { text, modelUsed, provider: usedProvider } = result;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return res.status(502).json({ error: 'Invalid JSON returned by AI model.' });
+    }
+
+    const rawMatched =
+      typeof parsed.matchedCategory === 'string' ? parsed.matchedCategory.trim() : '';
+    const exactMatch = categoryNames.find(
+      (c) => c.toLowerCase() === rawMatched.toLowerCase()
+    ) ?? null;
+
+    let suggestedNewCategory = null;
+    if (!exactMatch && typeof parsed.suggestedNewCategory === 'string') {
+      const cleaned = parsed.suggestedNewCategory.trim().slice(0, 32);
+      if (cleaned) {
+        const alreadyExists = categoryNames.find(
+          (c) => c.toLowerCase() === cleaned.toLowerCase()
+        );
+        if (alreadyExists) {
+          return res.json({
+            matchedCategory: alreadyExists,
+            suggestedNewCategory: null,
+            confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0.7)),
+            modelUsed,
+            provider: usedProvider,
+          });
+        }
+        suggestedNewCategory = cleaned;
+      }
+    }
+
+    res.json({
+      matchedCategory: exactMatch,
+      suggestedNewCategory,
+      confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0.7)),
+      modelUsed,
+      provider: usedProvider,
+    });
+  } catch (err) {
+    console.error('POST /api/ai/categorize-expense error:', err);
+    const status = err.status || 500;
+    res.status(status).json({
+      error: err.message || 'Failed to categorize expense',
+    });
   }
 });
 

@@ -1,4 +1,10 @@
 import type {
+  AiCategorizeResponse,
+  AiChatMessage,
+  AiChatResponse,
+  AiChatScope,
+  AiModelsResponse,
+  AiProvider,
   AuthResponse,
   Category,
   DashboardData,
@@ -138,6 +144,7 @@ export const api = {
 
   updateProfile(payload: {
     name?: string;
+    phone?: string;
     monthlyBudgetPaise?: number | null;
     biometricEnabled?: boolean;
     currentPin?: string;
@@ -304,6 +311,38 @@ export const api = {
   deleteEmi(id: number): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/emis/${id}`, {
       method: 'DELETE',
+    });
+  },
+
+  // AI (Gemini & Groq Free APIs)
+  getAiModels(refresh = false, provider: AiProvider = 'gemini'): Promise<AiModelsResponse> {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', 'true');
+    params.set('provider', provider);
+    return request<AiModelsResponse>(`/api/ai/models?${params.toString()}`);
+  },
+
+  aiChat(payload: {
+    messages: Pick<AiChatMessage, 'role' | 'content'>[];
+    provider?: AiProvider;
+    scope?: AiChatScope;
+    categoryFilter?: string | null;
+  }): Promise<AiChatResponse> {
+    return request<AiChatResponse>('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  categorizeExpense(payload: {
+    amountRupees?: number;
+    note: string;
+    type?: TransactionType;
+    provider?: AiProvider;
+  }): Promise<AiCategorizeResponse> {
+    return request<AiCategorizeResponse>('/api/ai/categorize-expense', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };
