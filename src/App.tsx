@@ -303,11 +303,10 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
 }
 
 export default function App() {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [checkingSession, setCheckingSession] = useState(() => {
+  const [user, setUser] = useState<UserProfile | null>(() => {
     const token = authStorage.getToken();
     const saved = authStorage.getSavedProfile();
-    return Boolean(token && !saved?.biometricEnabled);
+    return token && saved && !saved.biometricEnabled ? saved : null;
   });
   const [savedProfile, setSavedProfile] = useState(() => authStorage.getSavedProfile());
 
@@ -320,23 +319,20 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
+  // Silently refresh profile in background when authenticated
   useEffect(() => {
-    if (!checkingSession) return;
+    if (!user || !authStorage.getToken()) return;
     api
       .getMe()
       .then(({ user: me }) => {
         authStorage.updateSavedProfile(me);
-        setSavedProfile(authStorage.getSavedProfile());
+        setSavedProfile(me);
         setUser(me);
       })
       .catch(() => {
-        authStorage.clearToken();
-        setUser(null);
-      })
-      .finally(() => {
-        setCheckingSession(false);
+        // 401 handled by unauthorizedHandler
       });
-  }, [checkingSession]);
+  }, [user?.id]);
 
   function handleAuthenticated(authedUser: UserProfile) {
     setUser(authedUser);
@@ -352,14 +348,6 @@ export default function App() {
     authStorage.clearAll();
     setSavedProfile(null);
     setUser(null);
-  }
-
-  if (checkingSession) {
-    return (
-      <div className="app-shell" style={{ justifyContent: 'center', alignItems: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
-        Restoring your session...
-      </div>
-    );
   }
 
   if (!user) {

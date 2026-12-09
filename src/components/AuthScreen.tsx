@@ -8,7 +8,7 @@ import { parseRupeesToPaise } from '../utils/format';
 type AuthMode = 'unlock' | 'login' | 'register';
 
 interface AuthScreenProps {
-  savedProfile: { name: string; phone: string; biometricEnabled: boolean } | null;
+  savedProfile: UserProfile | null;
   hasToken: boolean;
   onAuthenticated: (user: UserProfile) => void;
 }
@@ -78,22 +78,8 @@ export function AuthScreen({ savedProfile, hasToken, onAuthenticated }: AuthScre
       return;
     }
 
-    setBusy(true);
-    try {
-      const { user } = await api.getMe();
-      authStorage.updateSavedProfile(user);
-      onAuthenticated(user);
-    } catch (err) {
-      authStorage.clearToken();
-      setErrors({
-        form:
-          err instanceof Error
-            ? `${err.message} Enter your PIN to sign in.`
-            : 'Session expired. Enter your PIN to sign in.',
-      });
-    } finally {
-      setBusy(false);
-    }
+    // Unlock immediately with cached profile; App refreshes profile in background
+    onAuthenticated(savedProfile);
   }, [savedProfile, busy, onAuthenticated]);
 
   useEffect(() => {
@@ -393,7 +379,14 @@ export function AuthScreen({ savedProfile, hasToken, onAuthenticated }: AuthScre
             </div>
 
             <div style={{ textAlign: 'center', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              Enter 4-digit PIN
+              {busy ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--primary)' }}>
+                  <span className="spinner" style={{ width: 14, height: 14 }} />
+                  Verifying PIN...
+                </span>
+              ) : (
+                'Enter 4-digit PIN'
+              )}
             </div>
 
             {/* PIN Dots */}

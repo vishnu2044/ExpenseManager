@@ -21,6 +21,7 @@ import {
   parseRupeesToPaise,
   PAYMENT_MODES,
 } from '../utils/format';
+import { CardsSkeleton } from '../components/Skeleton';
 
 interface EmisScreenProps {
   refreshKey: number;
@@ -331,9 +332,7 @@ export function EmisScreen({ refreshKey, onChanged }: EmisScreenProps) {
       </div>
 
       {loading ? (
-        <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
-          Loading EMIs...
-        </div>
+        <CardsSkeleton count={3} />
       ) : error ? (
         <div style={{ padding: 20, textAlign: 'center', color: 'var(--expense)', fontSize: 14 }}>
           {error}

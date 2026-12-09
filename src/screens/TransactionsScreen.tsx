@@ -11,6 +11,7 @@ import type {
 import { api } from '../services/api';
 import { formatDateGroupLabel, formatINR, PAYMENT_MODES } from '../utils/format';
 import { TransactionRow } from '../components/TransactionRow';
+import { ListSkeleton } from '../components/Skeleton';
 
 type DatePreset = 'this_month' | 'last_month' | 'this_week' | 'all' | 'custom';
 
@@ -347,9 +348,7 @@ export function TransactionsScreen({
 
       {/* Grouped List */}
       {loading ? (
-        <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
-          Loading...
-        </div>
+        <ListSkeleton rows={5} />
       ) : error ? (
         <div style={{ padding: 20, textAlign: 'center', color: 'var(--expense)', fontSize: 14 }}>
           {error}

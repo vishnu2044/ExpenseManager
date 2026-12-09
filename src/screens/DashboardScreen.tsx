@@ -24,6 +24,8 @@ import {
   getCurrentMonthKey,
 } from '../utils/format';
 import { TransactionRow } from '../components/TransactionRow';
+import { DashboardSkeleton } from '../components/Skeleton';
+import { HIDE_BALANCES_KEY } from './SettingsScreen';
 
 interface DashboardScreenProps {
   user: UserProfile;
@@ -320,23 +322,53 @@ export function DashboardScreen({
   onLockApp,
 }: DashboardScreenProps) {
   const [month, setMonth] = useState(getCurrentMonthKey());
-  const [data, setData] = useState<DashboardData | null>(null);
+  const cacheKey = `expense_tracker_dash_${user.id}_${month}`;
+  const [data, setData] = useState<DashboardData | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(cacheKey);
+      return raw ? (JSON.parse(raw) as DashboardData) : null;
+    } catch {
+      return null;
+    }
+  });
   const [chartTab, setChartTab] = useState<'comparison' | 'pace'>('comparison');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!data);
   const [error, setError] = useState('');
+  const [balancesHidden, setBalancesHidden] = useState(
+    () => localStorage.getItem(HIDE_BALANCES_KEY) === 'true'
+  );
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    let hasCached = false;
+    try {
+      const raw = sessionStorage.getItem(cacheKey);
+      if (raw) {
+        setData(JSON.parse(raw) as DashboardData);
+        hasCached = true;
+      } else {
+        setData(null);
+      }
+    } catch {
+      setData(null);
+    }
+
+    setLoading(!hasCached);
     setError('');
 
     api
       .getDashboard(month)
       .then((res) => {
-        if (active) setData(res);
+        if (!active) return;
+        setData(res);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(res));
+        } catch {
+          // ignore
+        }
       })
       .catch((err) => {
-        if (active) {
+        if (active && !hasCached) {
           setError(err instanceof Error ? err.message : 'Failed to load dashboard');
         }
       })
@@ -347,7 +379,7 @@ export function DashboardScreen({
     return () => {
       active = false;
     };
-  }, [month, refreshKey]);
+  }, [month, refreshKey, cacheKey]);
 
   function shiftMonth(delta: number) {
     const parsed = parse(month, 'yyyy-MM', new Date());
@@ -500,8 +532,15 @@ export function DashboardScreen({
       </div>
 
       {/* Hero Safe-to-Spend Card */}
+      {loading && !data ? (
+        <DashboardSkeleton />
+      ) : (
+        <>
       <div
         className="card"
+        onClick={() => {
+          if (balancesHidden) setBalancesHidden(false);
+        }}
         style={{
           padding: 18,
           background: overLimit
@@ -509,6 +548,7 @@ export function DashboardScreen({
             : 'linear-gradient(135deg, #0f766e 0%, #4338ca 100%)',
           color: '#ffffff',
           border: 'none',
+          cursor: balancesHidden ? 'pointer' : 'default',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -551,7 +591,7 @@ export function DashboardScreen({
           }}
         >
           <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: '-0.6px' }}>
-            {formatINR(data?.safeToSpendMonthPaise ?? 0)}
+            {balancesHidden ? '₹ ••••' : formatINR(data?.safeToSpendMonthPaise ?? 0)}
           </div>
 
           {data && data.remainingDaysInMonth > 0 && (
@@ -867,6 +907,8 @@ export function DashboardScreen({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

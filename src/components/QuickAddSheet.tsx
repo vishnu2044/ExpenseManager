@@ -146,6 +146,7 @@ export function QuickAddSheet({
   // AI auto-categorization when amount & note are entered
   useEffect(() => {
     if (!open || editingTransaction) return;
+    if (localStorage.getItem('expense_tracker_ai_autocat') === 'false') return;
     const trimmedNote = note.trim();
     const amountPaise = parseRupeesToPaise(amountInput);
     if (!amountPaise || trimmedNote.length < 2) {

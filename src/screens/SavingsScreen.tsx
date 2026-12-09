@@ -11,6 +11,7 @@ import {
 import type { SavingsGoal, SavingsGoalKind } from '../types';
 import { api } from '../services/api';
 import { formatINR, paiseToRupeesInput, parseRupeesToPaise } from '../utils/format';
+import { CardsSkeleton } from '../components/Skeleton';
 
 interface SavingsScreenProps {
   refreshKey: number;
@@ -219,9 +220,7 @@ export function SavingsScreen({ refreshKey, onChanged }: SavingsScreenProps) {
       </div>
 
       {loading ? (
-        <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
-          Loading savings & funds...
-        </div>
+        <CardsSkeleton count={3} />
       ) : error ? (
         <div style={{ padding: 20, textAlign: 'center', color: 'var(--expense)', fontSize: 14 }}>
           {error}

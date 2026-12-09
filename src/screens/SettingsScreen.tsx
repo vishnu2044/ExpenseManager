@@ -1,17 +1,33 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
-  Fingerprint,
+  ArrowDownLeft,
+  ArrowLeft,
+  CalendarClock,
+  ChevronRight,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
-  Phone,
-  Save,
-  User as UserIcon,
+  Pencil,
+  SlidersHorizontal,
+  Sparkles,
+  Tag,
+  X,
 } from 'lucide-react';
-import type { UserProfile } from '../types';
+import type { DashboardData, UserProfile } from '../types';
 import { api, authStorage } from '../services/api';
 import { authenticateFingerprint, isFingerprintAvailable } from '../utils/biometric';
-import { paiseToRupeesInput, parseRupeesToPaise } from '../utils/format';
+import {
+  formatINR,
+  formatMonthLabel,
+  getCurrentMonthKey,
+  paiseToRupeesInput,
+  parseRupeesToPaise,
+} from '../utils/format';
+
+export const HIDE_BALANCES_KEY = 'expense_tracker_hide_balances';
+export const AI_AUTOCAT_KEY = 'expense_tracker_ai_autocat';
 
 interface SettingsScreenProps {
   user: UserProfile;
@@ -20,75 +36,157 @@ interface SettingsScreenProps {
   onSignOut: () => void;
 }
 
+type ActiveModal = 'profile' | 'limit' | 'salary' | 'pin' | null;
+
 export function SettingsScreen({
   user,
   onUpdated,
   onLock,
   onSignOut,
 }: SettingsScreenProps) {
-  // Profile & Budget
-  const [name, setName] = useState(user.name);
-  const [budgetInput, setBudgetInput] = useState(
-    user.monthlyBudgetPaise ? paiseToRupeesInput(user.monthlyBudgetPaise) : ''
-  );
-  const [salaryInput, setSalaryInput] = useState(
-    user.salaryPaise ? paiseToRupeesInput(user.salaryPaise) : ''
-  );
-  const [salaryDayInput, setSalaryDayInput] = useState(
-    user.salaryDay ? String(user.salaryDay) : ''
-  );
+  const navigate = useNavigate();
+  const currentMonth = getCurrentMonthKey();
+
+  const [dashboard, setDashboard] = useState<DashboardData | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(`expense_tracker_dash_${user.id}_${currentMonth}`);
+      return raw ? (JSON.parse(raw) as DashboardData) : null;
+    } catch {
+      return null;
+    }
+  });
+
   const [biometricEnabled, setBiometricEnabled] = useState(user.biometricEnabled);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [hideBalances, setHideBalances] = useState(
+    () => localStorage.getItem(HIDE_BALANCES_KEY) === 'true'
+  );
+  const [aiAutoCat, setAiAutoCat] = useState(
+    () => localStorage.getItem(AI_AUTOCAT_KEY) !== 'false'
+  );
 
-  // Change Mobile Number
-  const [newPhone, setNewPhone] = useState(user.phone);
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalError, setModalError] = useState('');
+
+  // Profile & Phone modal state
+  const [editName, setEditName] = useState(user.name);
+  const [editPhone, setEditPhone] = useState(user.phone);
   const [phonePin, setPhonePin] = useState('');
-  const [savingPhone, setSavingPhone] = useState(false);
-  const [phoneMsg, setPhoneMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Change Password / PIN
+  // Monthly Limit modal state
+  const [limitInput, setLimitInput] = useState('');
+
+  // Salary modal state
+  const [salaryInput, setSalaryInput] = useState('');
+  const [salaryDayInput, setSalaryDayInput] = useState('');
+
+  // Change PIN modal state
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
-  const [savingPin, setSavingPin] = useState(false);
-  const [pinMsg, setPinMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    setName(user.name);
-    setBudgetInput(user.monthlyBudgetPaise ? paiseToRupeesInput(user.monthlyBudgetPaise) : '');
-    setSalaryInput(user.salaryPaise ? paiseToRupeesInput(user.salaryPaise) : '');
-    setSalaryDayInput(user.salaryDay ? String(user.salaryDay) : '');
     setBiometricEnabled(user.biometricEnabled);
-    setNewPhone(user.phone);
     isFingerprintAvailable().then(setBiometricAvailable);
-  }, [user]);
+    api
+      .getDashboard(currentMonth)
+      .then(setDashboard)
+      .catch(() => {});
+  }, [user, currentMonth]);
+
+  function openModal(modal: ActiveModal) {
+    setModalError('');
+    if (modal === 'profile') {
+      setEditName(user.name);
+      setEditPhone(user.phone);
+      setPhonePin('');
+    } else if (modal === 'limit') {
+      setLimitInput(user.monthlyBudgetPaise ? paiseToRupeesInput(user.monthlyBudgetPaise) : '');
+    } else if (modal === 'salary') {
+      setSalaryInput(user.salaryPaise ? paiseToRupeesInput(user.salaryPaise) : '');
+      setSalaryDayInput(user.salaryDay ? String(user.salaryDay) : '');
+    } else if (modal === 'pin') {
+      setCurrentPin('');
+      setNewPin('');
+      setConfirmPin('');
+    }
+    setActiveModal(modal);
+  }
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
-    setProfileMsg(null);
-    const trimmed = name.trim();
+    setModalError('');
+    const trimmed = editName.trim();
     if (trimmed.length < 2) {
-      setProfileMsg({ type: 'err', text: 'Display name must be at least 2 characters.' });
+      setModalError('Display name must be at least 2 characters.');
       return;
     }
+    const phoneChanged = editPhone.trim() !== user.phone;
+    if (phoneChanged) {
+      const digits = editPhone.replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) {
+        setModalError('Enter a valid 10 to 15 digit mobile number.');
+        return;
+      }
+      if (!/^\d{4,6}$/.test(phonePin)) {
+        setModalError('Enter your current PIN to change mobile number.');
+        return;
+      }
+    }
 
+    setBusy(true);
+    try {
+      const { user: updated } = await api.updateProfile({
+        name: trimmed,
+        ...(phoneChanged ? { phone: editPhone.trim(), currentPin: phonePin } : {}),
+      });
+      authStorage.updateSavedProfile(updated);
+      onUpdated(updated);
+      setActiveModal(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Failed to update profile');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveLimit(e: React.FormEvent) {
+    e.preventDefault();
+    setModalError('');
     let monthlyBudgetPaise: number | null = null;
-    if (budgetInput.trim()) {
-      const parsed = parseRupeesToPaise(budgetInput);
+    if (limitInput.trim()) {
+      const parsed = parseRupeesToPaise(limitInput);
       if (!parsed) {
-        setProfileMsg({ type: 'err', text: 'Enter a valid limit greater than ₹0, or leave blank.' });
+        setModalError('Enter an amount greater than ₹0, or leave blank for auto.');
         return;
       }
       monthlyBudgetPaise = parsed;
     }
 
+    setBusy(true);
+    try {
+      const { user: updated } = await api.updateProfile({ monthlyBudgetPaise });
+      authStorage.updateSavedProfile(updated);
+      onUpdated(updated);
+      const freshDash = await api.getDashboard(currentMonth).catch(() => null);
+      if (freshDash) setDashboard(freshDash);
+      setActiveModal(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Failed to update limit');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveSalary(e: React.FormEvent) {
+    e.preventDefault();
+    setModalError('');
     let salaryPaise: number | null = null;
     if (salaryInput.trim()) {
       const parsed = parseRupeesToPaise(salaryInput);
       if (!parsed) {
-        setProfileMsg({ type: 'err', text: 'Enter a valid monthly salary greater than ₹0, or leave blank.' });
+        setModalError('Enter a valid salary greater than ₹0, or leave blank.');
         return;
       }
       salaryPaise = parsed;
@@ -98,393 +196,660 @@ export function SettingsScreen({
     if (salaryDayInput.trim()) {
       const d = Number(salaryDayInput);
       if (!Number.isInteger(d) || d < 1 || d > 31) {
-        setProfileMsg({ type: 'err', text: 'Salary date must be a day between 1 and 31.' });
+        setModalError('Salary day must be between 1 and 31.');
         return;
       }
       salaryDay = d;
     }
 
     if ((salaryPaise && !salaryDay) || (!salaryPaise && salaryDay)) {
-      setProfileMsg({ type: 'err', text: 'Enter both Monthly Salary and Salary Date (or leave both blank).' });
+      setModalError('Enter both Monthly Salary and Salary Day, or leave both blank.');
       return;
     }
 
-    setSavingProfile(true);
+    setBusy(true);
     try {
-      const { user: updated } = await api.updateProfile({
-        name: trimmed,
-        monthlyBudgetPaise,
-        salaryPaise,
-        salaryDay,
-      });
+      const { user: updated } = await api.updateProfile({ salaryPaise, salaryDay });
       authStorage.updateSavedProfile(updated);
       onUpdated(updated);
-      setProfileMsg({ type: 'ok', text: 'Profile, limit & salary settings saved.' });
+      setActiveModal(null);
     } catch (err) {
-      setProfileMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update profile',
-      });
+      setModalError(err instanceof Error ? err.message : 'Failed to update salary');
     } finally {
-      setSavingProfile(false);
+      setBusy(false);
     }
   }
 
-  async function handleChangePhone(e: React.FormEvent) {
+  async function handleSavePin(e: React.FormEvent) {
     e.preventDefault();
-    setPhoneMsg(null);
-    const digits = newPhone.replace(/\D/g, '');
-    if (digits.length < 10 || digits.length > 15) {
-      setPhoneMsg({ type: 'err', text: 'Enter a valid 10 to 15 digit mobile number.' });
-      return;
-    }
-    if (newPhone.trim() === user.phone) {
-      setPhoneMsg({ type: 'err', text: 'New mobile number is the same as your current number.' });
-      return;
-    }
-    if (!/^\d{4,6}$/.test(phonePin)) {
-      setPhoneMsg({ type: 'err', text: 'Enter your current 4–6 digit PIN to confirm.' });
-      return;
-    }
-
-    setSavingPhone(true);
-    try {
-      const { user: updated } = await api.updateProfile({
-        phone: newPhone.trim(),
-        currentPin: phonePin,
-      });
-      authStorage.updateSavedProfile(updated);
-      onUpdated(updated);
-      setPhonePin('');
-      setPhoneMsg({ type: 'ok', text: 'Mobile number updated successfully.' });
-    } catch (err) {
-      setPhoneMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update mobile number',
-      });
-    } finally {
-      setSavingPhone(false);
-    }
-  }
-
-  async function handleChangePin(e: React.FormEvent) {
-    e.preventDefault();
-    setPinMsg(null);
+    setModalError('');
     if (!/^\d{4,6}$/.test(currentPin)) {
-      setPinMsg({ type: 'err', text: 'Current PIN must be 4 to 6 digits.' });
+      setModalError('Current PIN must be 4 to 6 digits.');
       return;
     }
     if (!/^\d{4,6}$/.test(newPin)) {
-      setPinMsg({ type: 'err', text: 'New PIN must be 4 to 6 digits.' });
+      setModalError('New PIN must be 4 to 6 digits.');
       return;
     }
     if (newPin !== confirmPin) {
-      setPinMsg({ type: 'err', text: 'New PIN and confirmation do not match.' });
+      setModalError('New PIN and confirmation do not match.');
       return;
     }
 
-    setSavingPin(true);
+    setBusy(true);
     try {
-      const { user: updated } = await api.updateProfile({
-        currentPin,
-        newPin,
-      });
+      const { user: updated } = await api.updateProfile({ currentPin, newPin });
       authStorage.updateSavedProfile(updated);
       onUpdated(updated);
-      setCurrentPin('');
-      setNewPin('');
-      setConfirmPin('');
-      setPinMsg({ type: 'ok', text: 'Login PIN / password updated.' });
+      setActiveModal(null);
     } catch (err) {
-      setPinMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update PIN',
-      });
+      setModalError(err instanceof Error ? err.message : 'Failed to update PIN');
     } finally {
-      setSavingPin(false);
+      setBusy(false);
     }
   }
 
   async function handleToggleBiometric() {
-    setProfileMsg(null);
     const nextVal = !biometricEnabled;
     if (nextVal && biometricAvailable) {
       const res = await authenticateFingerprint('Confirm fingerprint to enable biometric unlock');
-      if (!res.success) {
-        setProfileMsg({ type: 'err', text: res.error || 'Fingerprint verification failed.' });
-        return;
-      }
+      if (!res.success) return;
     }
+    setBiometricEnabled(nextVal);
     try {
       const { user: updated } = await api.updateProfile({ biometricEnabled: nextVal });
       authStorage.updateSavedProfile(updated);
-      setBiometricEnabled(updated.biometricEnabled);
       onUpdated(updated);
-    } catch (err) {
-      setProfileMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update biometric setting',
-      });
+    } catch {
+      setBiometricEnabled(!nextVal);
     }
   }
 
+  function handleToggleHideBalances() {
+    const next = !hideBalances;
+    setHideBalances(next);
+    localStorage.setItem(HIDE_BALANCES_KEY, String(next));
+  }
+
+  function handleToggleAutoCat() {
+    const next = !aiAutoCat;
+    setAiAutoCat(next);
+    localStorage.setItem(AI_AUTOCAT_KEY, String(next));
+  }
+
+  const shortMonthName = formatMonthLabel(currentMonth).split(' ')[0].slice(0, 3);
+  const dailySpendLimitPaise = dashboard?.safeToSpendPerDayPaise ?? 0;
+  const remainingDays = dashboard?.remainingDaysInMonth ?? 0;
+
   return (
-    <div className="page-content">
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>
-          Account & Preferences
-        </div>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>User Settings</h1>
-      </div>
-
-      {/* Profile & Monthly Limit */}
-      <form className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 11 }} onSubmit={handleSaveProfile}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 14, fontWeight: 700 }}>
-          <UserIcon size={16} color="var(--primary)" />
-          <span>Profile & Monthly Limit</span>
-        </div>
-
-        <div>
-          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
-            Display Name
-          </label>
-          <input
-            type="text"
-            className="input-field"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            maxLength={50}
-          />
-        </div>
-
-        <div>
-          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
-            Monthly Safe-to-Spend Limit (₹)
-          </label>
-          <input
-            type="text"
-            inputMode="decimal"
-            className="input-field"
-            placeholder="Blank = auto-calculated from monthly income"
-            value={budgetInput}
-            onChange={(e) => {
-              if (/^\d*\.?\d{0,2}$/.test(e.target.value)) setBudgetInput(e.target.value);
-            }}
-          />
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: 8 }}>
-          <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
-              Monthly Salary (₹)
-            </label>
-            <input
-              type="text"
-              inputMode="decimal"
-              className="input-field"
-              placeholder="Auto-credit income"
-              value={salaryInput}
-              onChange={(e) => {
-                if (/^\d*\.?\d{0,2}$/.test(e.target.value)) setSalaryInput(e.target.value);
-              }}
-            />
-          </div>
-          <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
-              Salary Day (1–31)
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={31}
-              className="input-field"
-              placeholder="e.g. 1"
-              value={salaryDayInput}
-              onChange={(e) => setSalaryDayInput(e.target.value)}
-            />
-          </div>
-        </div>
-        {user.salaryPaise && user.salaryDay && (
-          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            Auto-adds your salary to Income on day {user.salaryDay} of each month.
-          </div>
-        )}
-
-        {profileMsg && (
-          <div
+    <div className="page-content" style={{ gap: 14 }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            onClick={() => navigate(-1)}
+            aria-label="Go back"
             style={{
-              padding: '8px 10px',
-              borderRadius: 10,
-              fontSize: 12,
-              fontWeight: 600,
-              background: profileMsg.type === 'ok' ? 'var(--income-soft)' : 'var(--expense-soft)',
-              color: profileMsg.type === 'ok' ? 'var(--income)' : 'var(--expense)',
+              width: 34,
+              height: 34,
+              borderRadius: 999,
+              border: '1px solid var(--border)',
+              background: 'var(--surface)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              color: 'var(--text)',
             }}
           >
-            {profileMsg.text}
-          </div>
-        )}
-
-        <button type="submit" className="btn btn-primary" disabled={savingProfile}>
-          <Save size={15} />
-          {savingProfile ? 'Saving...' : 'Save Profile'}
-        </button>
-      </form>
-
-      {/* Change Mobile Number */}
-      <form className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 11 }} onSubmit={handleChangePhone}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 14, fontWeight: 700 }}>
-            <Phone size={16} color="var(--primary)" />
-            Change Mobile Number
-          </span>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Current: {user.phone}</span>
+            <ArrowLeft size={16} />
+          </button>
+          <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>Profile Settings</h1>
         </div>
 
-        <input
-          type="tel"
-          className="input-field"
-          placeholder="New 10–15 digit mobile number"
-          value={newPhone}
-          onChange={(e) => setNewPhone(e.target.value)}
-        />
-        <input
-          type="password"
-          inputMode="numeric"
-          maxLength={6}
-          className="input-field"
-          placeholder="Current PIN to confirm"
-          value={phonePin}
-          onChange={(e) => {
-            if (/^\d*$/.test(e.target.value)) setPhonePin(e.target.value);
-          }}
-        />
-
-        {phoneMsg && (
-          <div
-            style={{
-              padding: '8px 10px',
-              borderRadius: 10,
-              fontSize: 12,
-              fontWeight: 600,
-              background: phoneMsg.type === 'ok' ? 'var(--income-soft)' : 'var(--expense-soft)',
-              color: phoneMsg.type === 'ok' ? 'var(--income)' : 'var(--expense)',
-            }}
-          >
-            {phoneMsg.text}
-          </div>
-        )}
-
-        <button type="submit" className="btn btn-secondary" disabled={savingPhone}>
-          {savingPhone ? 'Updating...' : 'Update Mobile Number'}
-        </button>
-      </form>
-
-      {/* Change Password / PIN */}
-      <form className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 11 }} onSubmit={handleChangePin}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 14, fontWeight: 700 }}>
-          <KeyRound size={16} color="var(--primary)" />
-          <span>Change Login PIN / Password</span>
-        </div>
-
-        <input
-          type="password"
-          inputMode="numeric"
-          maxLength={6}
-          className="input-field"
-          placeholder="Current PIN"
-          value={currentPin}
-          onChange={(e) => {
-            if (/^\d*$/.test(e.target.value)) setCurrentPin(e.target.value);
-          }}
-        />
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={6}
-            className="input-field"
-            placeholder="New 4–6 digit PIN"
-            value={newPin}
-            onChange={(e) => {
-              if (/^\d*$/.test(e.target.value)) setNewPin(e.target.value);
-            }}
-          />
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={6}
-            className="input-field"
-            placeholder="Confirm new PIN"
-            value={confirmPin}
-            onChange={(e) => {
-              if (/^\d*$/.test(e.target.value)) setConfirmPin(e.target.value);
-            }}
-          />
-        </div>
-
-        {pinMsg && (
-          <div
-            style={{
-              padding: '8px 10px',
-              borderRadius: 10,
-              fontSize: 12,
-              fontWeight: 600,
-              background: pinMsg.type === 'ok' ? 'var(--income-soft)' : 'var(--expense-soft)',
-              color: pinMsg.type === 'ok' ? 'var(--income)' : 'var(--expense)',
-            }}
-          >
-            {pinMsg.text}
-          </div>
-        )}
-
-        <button type="submit" className="btn btn-secondary" disabled={savingPin}>
-          {savingPin ? 'Updating...' : 'Update PIN / Password'}
-        </button>
-      </form>
-
-      {/* Biometric & Session Actions */}
-      <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <button
-          type="button"
-          onClick={handleToggleBiometric}
+        <span
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '11px 13px',
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: biometricEnabled ? 'var(--primary-soft)' : 'var(--bg)',
-            color: biometricEnabled ? 'var(--primary)' : 'var(--text)',
-            fontSize: 13,
-            fontWeight: 600,
-            cursor: 'pointer',
+            fontSize: 11,
+            fontWeight: 700,
+            padding: '4px 10px',
+            borderRadius: 999,
+            background: 'var(--primary-soft)',
+            color: 'var(--primary)',
           }}
         >
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Fingerprint size={18} />
-            Fingerprint Unlock
-            {!biometricAvailable && (
-              <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>
-                (Android device)
-              </span>
-            )}
+          Personal
+        </span>
+      </div>
+
+      {/* Gradient Profile Hero Card */}
+      <div
+        className="card"
+        style={{
+          padding: 16,
+          background: 'linear-gradient(135deg, #2563eb 0%, #6366f1 55%, #7c3aed 100%)',
+          color: '#ffffff',
+          border: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <div
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 999,
+              background: '#ffffff',
+              color: '#4f46e5',
+              fontSize: 18,
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            {user.name.slice(0, 1).toUpperCase()}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: 16,
+                fontWeight: 800,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {user.name}
+            </div>
+            <div style={{ fontSize: 12, opacity: 0.88 }}>
+              {user.phone} · INR (₹)
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openModal('profile')}
+          style={{
+            border: 'none',
+            borderRadius: 999,
+            background: '#ffffff',
+            color: '#4f46e5',
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Pencil size={12} />
+          Edit
+        </button>
+      </div>
+
+      {/* Budget & Limits */}
+      <div className="card" style={{ padding: '6px 14px' }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', padding: '8px 0 4px' }}>
+          Budget & Limits
+        </div>
+
+        {/* Monthly Safe-to-Spend Limit */}
+        <button
+          type="button"
+          onClick={() => openModal('limit')}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: '#ecfdf5', color: 'var(--income)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <ArrowDownLeft size={16} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Monthly Spend Limit</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Base for safe-to-spend pace</div>
+          </div>
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            {user.monthlyBudgetPaise ? formatINR(user.monthlyBudgetPaise) : 'Auto'}
+            <ChevronRight size={14} color="var(--text-muted)" />
           </span>
-          <span>{biometricEnabled ? 'ON' : 'OFF'}</span>
         </button>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <button type="button" className="btn btn-secondary" onClick={onLock}>
-            <Lock size={15} />
-            Lock App
+        {/* Auto Daily Spend Limit */}
+        <div
+          style={{
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--primary-soft)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <SlidersHorizontal size={16} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Daily Spend Limit</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {remainingDays > 0
+                ? `${remainingDays} days remaining in ${shortMonthName}`
+                : 'Auto from remaining balance'}
+            </div>
+          </div>
+          <span style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--primary)' }}>
+            {formatINR(dailySpendLimitPaise)}
+          </span>
+        </div>
+
+        {/* Monthly Salary & Date */}
+        <button
+          type="button"
+          onClick={() => openModal('salary')}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            padding: '11px 0',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--amber-soft)', color: 'var(--amber)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <CalendarClock size={16} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Monthly Salary & Date</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {user.salaryPaise && user.salaryDay
+                ? `Auto-adds income on day ${user.salaryDay} monthly`
+                : 'Auto-credit salary income on payday'}
+            </div>
+          </div>
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            {user.salaryPaise ? formatINR(user.salaryPaise) : 'Set'}
+            <ChevronRight size={14} color="var(--text-muted)" />
+          </span>
+        </button>
+      </div>
+
+      {/* Security & Privacy */}
+      <div className="card" style={{ padding: '6px 14px' }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', padding: '8px 0 4px' }}>
+          Security & Privacy
+        </div>
+
+        <div
+          style={{
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--violet-soft)', color: 'var(--violet)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Lock size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>App Lock (Biometrics)</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Require fingerprint or PIN{!biometricAvailable ? ' (Android)' : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={biometricEnabled}
+            className={`toggle-switch ${biometricEnabled ? 'on' : ''}`}
+            onClick={handleToggleBiometric}
+          >
+            <span className="toggle-thumb" />
           </button>
-          <button type="button" className="btn btn-danger" onClick={onSignOut}>
-            <LogOut size={15} />
-            Logout
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openModal('pin')}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--indigo-soft)', color: 'var(--indigo)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <KeyRound size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Change PIN / Password</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Update your 4–6 digit login PIN</div>
+          </div>
+          <ChevronRight size={16} color="var(--text-muted)" />
+        </button>
+
+        <div
+          style={{
+            padding: '11px 0',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--sky-soft)', color: 'var(--sky)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <EyeOff size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>Hide Balances on Launch</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Mask dashboard totals until tapped</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hideBalances}
+            className={`toggle-switch ${hideBalances ? 'on' : ''}`}
+            onClick={handleToggleHideBalances}
+          >
+            <span className="toggle-thumb" />
           </button>
         </div>
       </div>
+
+      {/* Preferences */}
+      <div className="card" style={{ padding: '6px 14px' }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', padding: '8px 0 4px' }}>
+          Preferences
+        </div>
+
+        <div
+          style={{
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: '#fff7ed', color: '#ea580c', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Tag size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>AI Auto-Categorization</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tag Food, Fuel & Bills automatically</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={aiAutoCat}
+            className={`toggle-switch ${aiAutoCat ? 'on' : ''}`}
+            onClick={handleToggleAutoCat}
+          >
+            <span className="toggle-thumb" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onLock}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            padding: '11px 0',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--violet-soft)', color: 'var(--violet)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Sparkles size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Lock App Now</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Return to PIN / Fingerprint screen</div>
+          </div>
+          <ChevronRight size={16} color="var(--text-muted)" />
+        </button>
+      </div>
+
+      {/* Sign Out Card */}
+      <button
+        type="button"
+        onClick={onSignOut}
+        className="card"
+        style={{
+          padding: '12px 14px',
+          background: '#fff1f2',
+          border: '1px solid #fecdd3',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          cursor: 'pointer',
+          textAlign: 'left',
+        }}
+      >
+        <div style={{ width: 34, height: 34, borderRadius: 999, background: '#ffe4e6', color: 'var(--expense)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+          <LogOut size={16} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--expense)' }}>Sign Out</div>
+          <div style={{ fontSize: 11, color: '#9f1239' }}>Lock session on this device</div>
+        </div>
+        <ChevronRight size={16} color="var(--expense)" />
+      </button>
+
+      {/* Edit Popups */}
+      {activeModal && (
+        <div className="sheet-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+                {activeModal === 'profile'
+                  ? 'Edit Profile & Mobile Number'
+                  : activeModal === 'limit'
+                    ? 'Edit Monthly Spend Limit'
+                    : activeModal === 'salary'
+                      ? 'Monthly Salary & Date'
+                      : 'Change Login PIN / Password'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 999,
+                  border: 'none',
+                  background: 'var(--surface-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {activeModal === 'profile' && (
+              <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>Display Name</label>
+                  <input
+                    type="text"
+                    className="input-field"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    maxLength={50}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>Mobile Number</label>
+                  <input
+                    type="tel"
+                    className="input-field"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                  />
+                </div>
+                {editPhone.trim() !== user.phone && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>Current PIN (to confirm number change)</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      className="input-field"
+                      placeholder="Enter current PIN"
+                      value={phonePin}
+                      onChange={(e) => {
+                        if (/^\d*$/.test(e.target.value)) setPhonePin(e.target.value);
+                      }}
+                    />
+                  </div>
+                )}
+                {modalError && <div className="field-error">{modalError}</div>}
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Changes'}
+                </button>
+              </form>
+            )}
+
+            {activeModal === 'limit' && (
+              <form onSubmit={handleSaveLimit} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                    Monthly Safe-to-Spend Limit (₹)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    className="input-field"
+                    placeholder="Leave blank for auto (based on income)"
+                    value={limitInput}
+                    onChange={(e) => {
+                      if (/^\d*\.?\d{0,2}$/.test(e.target.value)) setLimitInput(e.target.value);
+                    }}
+                    autoFocus
+                  />
+                </div>
+                {modalError && <div className="field-error">{modalError}</div>}
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Limit'}
+                </button>
+              </form>
+            )}
+
+            {activeModal === 'salary' && (
+              <form onSubmit={handleSaveSalary} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                    Monthly Salary (₹)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    className="input-field"
+                    placeholder="e.g. 46000"
+                    value={salaryInput}
+                    onChange={(e) => {
+                      if (/^\d*\.?\d{0,2}$/.test(e.target.value)) setSalaryInput(e.target.value);
+                    }}
+                    autoFocus
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                    Salary Credit Day (1–31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    className="input-field"
+                    placeholder="e.g. 1"
+                    value={salaryDayInput}
+                    onChange={(e) => setSalaryDayInput(e.target.value)}
+                  />
+                </div>
+                {modalError && <div className="field-error">{modalError}</div>}
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Salary'}
+                </button>
+              </form>
+            )}
+
+            {activeModal === 'pin' && (
+              <form onSubmit={handleSavePin} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className="input-field"
+                  placeholder="Current PIN"
+                  value={currentPin}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setCurrentPin(e.target.value);
+                  }}
+                  autoFocus
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className="input-field"
+                  placeholder="New 4–6 digit PIN"
+                  value={newPin}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setNewPin(e.target.value);
+                  }}
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className="input-field"
+                  placeholder="Confirm new PIN"
+                  value={confirmPin}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setConfirmPin(e.target.value);
+                  }}
+                />
+                {modalError && <div className="field-error">{modalError}</div>}
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Updating...' : 'Update PIN'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -130,13 +130,24 @@ function mapUser(row) {
   };
 }
 
-async function ensureAutoSalaryForUser(userId, todayStr) {
+async function ensureAutoSalaryForUser(userRow, todayStr) {
+  if (!userRow) return;
+  const preSalary = userRow.salary_paise !== null && userRow.salary_paise !== undefined ? Number(userRow.salary_paise) : 0;
+  const preDay = userRow.salary_day !== null && userRow.salary_day !== undefined ? Number(userRow.salary_day) : 0;
+  if (preSalary <= 0 || preDay < 1) return;
+
   const todayIso = isValidIsoDate(String(todayStr ?? ''))
     ? String(todayStr)
     : new Date().toISOString().slice(0, 10);
   const currentMonth = todayIso.slice(0, 7);
-  const todayDay = Number(todayIso.slice(8, 10));
+  if (userRow.last_salary_month === currentMonth) return;
 
+  const todayDay = Number(todayIso.slice(8, 10));
+  const [y0, m0] = currentMonth.split('-').map(Number);
+  const maxDay0 = new Date(Date.UTC(y0, m0, 0)).getUTCDate();
+  if (todayDay < Math.min(preDay, maxDay0)) return;
+
+  const userId = userRow.id;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -425,9 +436,13 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {
-  await ensureAutoSalaryForUser(req.user.id);
-  const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
-  res.json({ user: mapUser(rows[0] || req.user) });
+  const beforeMonth = req.user.last_salary_month;
+  await ensureAutoSalaryForUser(req.user);
+  if (req.user.salary_paise && req.user.last_salary_month !== beforeMonth) {
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
+    return res.json({ user: mapUser(rows[0] || req.user) });
+  }
+  res.json({ user: mapUser(req.user) });
 });
 
 app.patch('/api/auth/profile', requireAuth, async (req, res) => {
@@ -542,7 +557,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
     const todayParam = isValidIsoDate(String(req.query.today ?? ''))
       ? String(req.query.today)
       : new Date().toISOString().slice(0, 10);
-    await ensureAutoSalaryForUser(req.user.id, todayParam);
+    await ensureAutoSalaryForUser(req.user, todayParam);
     const month = req.query.month ? String(req.query.month) : todayParam.slice(0, 7);
     if (!isValidMonthKey(month)) {
       return res.status(400).json({ error: 'Invalid month format (expected YYYY-MM)' });
@@ -2233,8 +2248,12 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       { scope, categoryFilter }
     );
 
-    let systemText =
-      'You are a concise personal finance assistant in ExpenseTracker. Use ₹ for Indian Rupees. Answer directly using only the provided filtered data; never invent numbers.';
+    let systemText = [
+      'You are ExpenseTracker AI, a strict personal finance assistant dedicated ONLY to ExpenseTracker.',
+      'Allowed topics: the user\'s expenses, income, categories, budgets, savings goals, mutual funds/SIPs, EMIs, financial reports, budgeting tips, and how to use ExpenseTracker.',
+      'STRICT RULE: If the user asks about ANYTHING outside personal finance or ExpenseTracker (e.g., coding, general knowledge, weather, movies, sports, recipes, politics, jokes, essays, etc.), DO NOT answer it. Politely reply in 1-2 sentences: "I can only help with ExpenseTracker and your personal finance questions (expenses, income, savings, EMIs, and budgets)."',
+      'Use ₹ for Indian Rupees. Answer concisely using only the provided filtered data; never invent numbers.',
+    ].join('\n');
 
     if (contextText) {
       systemText += `\n\n${contextText}`;
@@ -2245,7 +2264,7 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       result = await chatWithGroq({
         systemText,
         messages,
-        temperature: 0.35,
+        temperature: 0.25,
         maxTokens: 512,
       });
     } else {
@@ -2260,7 +2279,7 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
         },
         contents,
         generationConfig: {
-          temperature: 0.35,
+          temperature: 0.25,
           maxOutputTokens: 512,
         },
       });

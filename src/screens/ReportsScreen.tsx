@@ -12,6 +12,7 @@ import type { FinancialReportData, ReportPeriod, TransactionType } from '../type
 import { api } from '../services/api';
 import { formatCompactINR, formatINR } from '../utils/format';
 import { CategoryIcon } from '../utils/icons';
+import { DashboardSkeleton } from '../components/Skeleton';
 
 interface ReportsScreenProps {
   refreshKey: number;
@@ -378,9 +379,7 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
       </div>
 
       {loading ? (
-        <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
-          Generating report...
-        </div>
+        <DashboardSkeleton />
       ) : error ? (
         <div style={{ padding: 20, textAlign: 'center', color: 'var(--expense)', fontSize: 14 }}>
           {error}

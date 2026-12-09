@@ -52,24 +52,23 @@ export const authStorage = {
   },
   setSession(token: string, user: UserProfile) {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    localStorage.setItem(
-      SAVED_PROFILE_KEY,
-      JSON.stringify({
-        name: user.name,
-        phone: user.phone,
-        biometricEnabled: user.biometricEnabled,
-      })
-    );
+    localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(user));
   },
-  getSavedProfile(): { name: string; phone: string; biometricEnabled: boolean } | null {
+  getSavedProfile(): UserProfile | null {
     try {
       const raw = localStorage.getItem(SAVED_PROFILE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (typeof parsed?.phone === 'string' && typeof parsed?.name === 'string') {
         return {
+          id: typeof parsed.id === 'number' ? parsed.id : 0,
           name: parsed.name,
           phone: parsed.phone,
+          monthlyBudgetPaise:
+            typeof parsed.monthlyBudgetPaise === 'number' ? parsed.monthlyBudgetPaise : null,
+          salaryPaise: typeof parsed.salaryPaise === 'number' ? parsed.salaryPaise : null,
+          salaryDay: typeof parsed.salaryDay === 'number' ? parsed.salaryDay : null,
+          lastSalaryMonth: typeof parsed.lastSalaryMonth === 'string' ? parsed.lastSalaryMonth : null,
           biometricEnabled: Boolean(parsed.biometricEnabled),
         };
       }
@@ -79,14 +78,7 @@ export const authStorage = {
     }
   },
   updateSavedProfile(user: UserProfile) {
-    localStorage.setItem(
-      SAVED_PROFILE_KEY,
-      JSON.stringify({
-        name: user.name,
-        phone: user.phone,
-        biometricEnabled: user.biometricEnabled,
-      })
-    );
+    localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(user));
   },
   clearToken() {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
