@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { format, subDays } from 'date-fns';
 import { Plus, Sparkles, Trash2, X } from 'lucide-react';
-import type { Category, PaymentMode, Transaction, TransactionType } from '../types';
+import type { Category, PaymentMode, SavingsGoal, Transaction, TransactionType } from '../types';
 import { api } from '../services/api';
 import {
   getTodayIso,
@@ -52,6 +52,8 @@ function localCategorizeFallback(
 interface QuickAddSheetProps {
   open: boolean;
   categories: Category[];
+  savingsGoals?: SavingsGoal[];
+  initialAmount?: string;
   editingTransaction: Transaction | null;
   onClose: () => void;
   onSaved: () => void;
@@ -61,6 +63,8 @@ interface QuickAddSheetProps {
 export function QuickAddSheet({
   open,
   categories,
+  savingsGoals = [],
+  initialAmount = '',
   editingTransaction,
   onClose,
   onSaved,
@@ -74,6 +78,7 @@ export function QuickAddSheet({
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [note, setNote] = useState('');
+  const [savingsGoalId, setSavingsGoalId] = useState<number | ''>('');
   const [submitting, setSubmitting] = useState(false);
 
   // AI auto-categorization state
@@ -120,7 +125,7 @@ export function QuickAddSheet({
     } else {
       const savedMode = localStorage.getItem(LAST_PAYMENT_MODE_KEY) as PaymentMode | null;
       setType('expense');
-      setAmountInput('');
+      setAmountInput(initialAmount || '');
       setDate(getTodayIso());
       setPaymentMode(
         savedMode && PAYMENT_MODES.some((m) => m.value === savedMode) ? savedMode : 'upi'
@@ -129,6 +134,7 @@ export function QuickAddSheet({
       setCategoryId(null);
     }
     setLocalCreatedCategories([]);
+    setSavingsGoalId('');
     setManualCategoryPicked(false);
     setAiCategorizing(false);
     setAiMatchedLabel(null);
@@ -303,11 +309,13 @@ export function QuickAddSheet({
           categoryId: categoryId!,
           paymentMode,
           note,
+          savingsGoalId: savingsGoalId ? Number(savingsGoalId) : null,
         });
         onSaved();
         if (addAnother) {
           setAmountInput('');
           setNote('');
+          setSavingsGoalId('');
           setManualCategoryPicked(false);
           setAiMatchedLabel(null);
           setSuggestedNewCategory(null);
@@ -697,7 +705,7 @@ export function QuickAddSheet({
         </div>
 
         {/* Note */}
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 14 }}>
           <input
             type="text"
             className="input-field"
@@ -711,6 +719,28 @@ export function QuickAddSheet({
             maxLength={120}
           />
         </div>
+
+        {/* Optional Savings / Mutual Fund Allocation */}
+        {!editingTransaction && savingsGoals.length > 0 && (
+          <div style={{ marginBottom: 14 }}>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 5 }}>
+              Add to Savings / Mutual Fund (optional)
+            </label>
+            <select
+              className="input-field"
+              value={savingsGoalId}
+              onChange={(e) => setSavingsGoalId(e.target.value ? Number(e.target.value) : '')}
+            >
+              <option value="">None (regular transaction)</option>
+              {savingsGoals.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.kind === 'mutual_fund' ? 'Mutual Fund: ' : 'Goal: '}
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {errors.form && (
           <div

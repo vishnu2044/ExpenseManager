@@ -11,7 +11,7 @@
 |---|---|---|---|
 | **Foundation** | Project Setup, Postgres Schema, Vercel Serverless & Android APK | `Low` | `In Progress` *(pending git push to Vercel)* |
 | **Phase 1** | Core MVP + Safe-to-Spend & Smart Monthly Dashboard | `Low` | `Completed` |
-| **Phase 2** | Budgets, Savings Goals, Spending Analytics & Financial Reports | `Medium` | `In Progress` *(Financial Reports done)* |
+| **Phase 2** | Savings Goals, Mutual Funds/SIPs, Auto-Salary, Budgets, Analytics & Reports | `Medium` | `In Progress` *(Savings, Mutual Funds & Reports done)* |
 | **Phase 3** | Auth (Phone + Fingerprint), Recurring & Reminders, EMI & Investment Trackers | `High` | `In Progress` *(Auth/PIN/Fingerprint done)* |
 | **Phase 4** | Wallets/Transfers, Natural Language Entry, Receipt OCR, Splits & Offline Sync | `Very High` | `Not Started` |
 
@@ -62,9 +62,15 @@
 ## Phase 2 – Goals, Budgets, Analytics & Reports (`In Progress` · *Difficulty: Medium*)
 **Goal:** Turn raw transaction logs into actionable insights, savings milestones, and period reports.
 
-- [ ] **Savings Goals *(Low–Medium)*:**
-  - [ ] Create goals for **Emergency Fund**, **Vehicle Maintenance**, **Travel**, or a **Major Purchase**
-  - [ ] Track target amount, current saved amount, target date, completion %, and **amount still needed**
+- [x] **Savings Goals & Mutual Funds *(Low–Medium)*:**
+  - [x] Create goals for **Tour Fund**, **Emergency Fund**, **Vehicle Maintenance**, **Travel**, or a **Major Purchase** (`src/screens/SavingsScreen.tsx` + `/api/savings`)
+  - [x] Track **Mutual Funds & SIPs** with **Current Invested Amount** and **Monthly SIP Amount**
+  - [x] Track target amount, current saved/invested amount, target date, completion %, **amount still needed**, and allocate directly from **Quick Add**
+- [x] **Auto-Salary Income *(Low)*:**
+  - [x] Configure **Monthly Salary (`₹`)** and **Salary Date (`1–31`)** in **User Settings** (`src/screens/SettingsScreen.tsx`)
+  - [x] Automatically logs monthly Salary income transaction on the scheduled salary date
+- [x] **Android Home-Screen Quick-Spend Widget *(Medium)*:**
+  - [x] Android `QuickSpendWidgetProvider` (`+ Add Spend`, `₹50`, `₹100`, `₹500`) launching directly into Quick Add
 - [ ] **Category Budgets & Alerts *(Medium)*:**
   - [ ] Monthly spending cap per expense category + `"Copy last month's budgets"` shortcut
   - [ ] `< 80%` (Green), `80% – 99%` (Amber), `≥ 100%` (Red) progress bars and first-cross threshold alerts

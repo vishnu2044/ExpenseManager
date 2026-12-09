@@ -13,6 +13,8 @@ import type {
   FinancialReportData,
   PaymentMode,
   ReportPeriod,
+  SavingsGoal,
+  SavingsGoalPayload,
   Transaction,
   TransactionFilters,
   TransactionListResponse,
@@ -146,6 +148,8 @@ export const api = {
     name?: string;
     phone?: string;
     monthlyBudgetPaise?: number | null;
+    salaryPaise?: number | null;
+    salaryDay?: number | null;
     biometricEnabled?: boolean;
     currentPin?: string;
     newPin?: string;
@@ -242,6 +246,7 @@ export const api = {
     categoryId: number;
     paymentMode: PaymentMode;
     note: string;
+    savingsGoalId?: number | null;
   }): Promise<Transaction> {
     return request<Transaction>('/api/transactions', {
       method: 'POST',
@@ -343,6 +348,38 @@ export const api = {
     return request<AiCategorizeResponse>('/api/ai/categorize-expense', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  // Savings Goals & Mutual Funds
+  getSavings(): Promise<SavingsGoal[]> {
+    return request<SavingsGoal[]>('/api/savings');
+  },
+
+  createSavings(payload: SavingsGoalPayload): Promise<SavingsGoal> {
+    return request<SavingsGoal>('/api/savings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSavings(id: number, payload: SavingsGoalPayload): Promise<SavingsGoal> {
+    return request<SavingsGoal>(`/api/savings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  contributeSavings(id: number, amountPaise: number): Promise<SavingsGoal> {
+    return request<SavingsGoal>(`/api/savings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'contribute', amountPaise }),
+    });
+  },
+
+  deleteSavings(id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/savings/${id}`, {
+      method: 'DELETE',
     });
   },
 };

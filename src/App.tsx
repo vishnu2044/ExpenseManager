@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { BarChart3, CreditCard, Home, Menu, Plus, Sparkles } from 'lucide-react';
-import type { Category, Transaction, UserProfile } from './types';
+import type { Category, SavingsGoal, Transaction, UserProfile } from './types';
 import { api, authStorage, setUnauthorizedHandler } from './services/api';
 import { AuthScreen } from './components/AuthScreen';
 import { QuickAddSheet } from './components/QuickAddSheet';
@@ -13,6 +13,7 @@ import { ReportsScreen } from './screens/ReportsScreen';
 import { EmisScreen } from './screens/EmisScreen';
 import { AiChatScreen } from './screens/AiChatScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { SavingsScreen } from './screens/SavingsScreen';
 import { AiChatProvider, useAiChat } from './context/AiChatContext';
 
 interface AppLayoutProps {
@@ -27,8 +28,10 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
   const location = useLocation();
   const { sending: aiSending, hasUnreadReply, markReplyRead } = useAiChat();
   const [categories, setCategories] = useState<Category[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [widgetInitialAmount, setWidgetInitialAmount] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
@@ -45,6 +48,32 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
       .getCategories({ includeArchived: true })
       .then(setCategories)
       .catch((err) => console.error('Failed to load categories:', err));
+    api
+      .getSavings()
+      .then(setSavingsGoals)
+      .catch((err) => console.error('Failed to load savings:', err));
+  }, []);
+
+  useEffect(() => {
+    const openFromWidget = (amount?: string) => {
+      setEditingTx(null);
+      setWidgetInitialAmount(amount || '');
+      setSheetOpen(true);
+    };
+
+    const pending = (window as unknown as { __QUICK_ADD_WIDGET__?: { amount?: string } })
+      .__QUICK_ADD_WIDGET__;
+    if (pending) {
+      delete (window as unknown as { __QUICK_ADD_WIDGET__?: unknown }).__QUICK_ADD_WIDGET__;
+      openFromWidget(pending.amount);
+    }
+
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ amount?: string }>).detail;
+      openFromWidget(detail?.amount);
+    };
+    window.addEventListener('quickAddWidget', handler);
+    return () => window.removeEventListener('quickAddWidget', handler);
   }, []);
 
   useEffect(() => {
@@ -57,6 +86,7 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
 
   function openQuickAdd() {
     setEditingTx(null);
+    setWidgetInitialAmount('');
     setSheetOpen(true);
   }
 
@@ -154,6 +184,10 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         />
         <Route path="/ai" element={<AiChatScreen categories={categories} />} />
         <Route
+          path="/savings"
+          element={<SavingsScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
+        />
+        <Route
           path="/settings"
           element={
             <SettingsScreen
@@ -244,8 +278,13 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
       <QuickAddSheet
         open={sheetOpen}
         categories={categories}
+        savingsGoals={savingsGoals}
+        initialAmount={widgetInitialAmount}
         editingTransaction={editingTx}
-        onClose={() => setSheetOpen(false)}
+        onClose={() => {
+          setSheetOpen(false);
+          setWidgetInitialAmount('');
+        }}
         onSaved={triggerRefresh}
         onManageCategories={() => navigate('/categories')}
       />

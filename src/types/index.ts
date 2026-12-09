@@ -7,6 +7,9 @@ export interface UserProfile {
   name: string;
   phone: string;
   monthlyBudgetPaise: number | null;
+  salaryPaise?: number | null;
+  salaryDay?: number | null;
+  lastSalaryMonth?: string | null;
   biometricEnabled: boolean;
   createdAt?: string;
 }
@@ -248,4 +251,32 @@ export interface AiCategorizeResponse {
   confidence: number;
   modelUsed: string;
   provider?: AiProvider;
+}
+
+export type SavingsGoalKind = 'goal' | 'mutual_fund';
+
+export interface SavingsGoal {
+  id: number;
+  name: string;
+  kind: SavingsGoalKind;
+  currentAmountPaise: number;
+  targetAmountPaise: number | null;
+  monthlySipPaise: number | null;
+  targetDate: string | null;
+  note: string;
+  progressPct: number;
+  remainingPaise: number;
+  isArchived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SavingsGoalPayload {
+  name: string;
+  kind: SavingsGoalKind;
+  currentAmountPaise: number;
+  targetAmountPaise?: number | null;
+  monthlySipPaise?: number | null;
+  targetDate?: string | null;
+  note?: string;
 }

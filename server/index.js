@@ -116,9 +116,95 @@ function mapUser(row) {
       row.monthly_budget_paise !== null && row.monthly_budget_paise !== undefined
         ? Number(row.monthly_budget_paise)
         : null,
+    salaryPaise:
+      row.salary_paise !== null && row.salary_paise !== undefined
+        ? Number(row.salary_paise)
+        : null,
+    salaryDay:
+      row.salary_day !== null && row.salary_day !== undefined
+        ? Number(row.salary_day)
+        : null,
+    lastSalaryMonth: row.last_salary_month ?? null,
     biometricEnabled: Boolean(row.biometric_enabled),
     createdAt: row.created_at,
   };
+}
+
+async function ensureAutoSalaryForUser(userId, todayStr) {
+  const todayIso = isValidIsoDate(String(todayStr ?? ''))
+    ? String(todayStr)
+    : new Date().toISOString().slice(0, 10);
+  const currentMonth = todayIso.slice(0, 7);
+  const todayDay = Number(todayIso.slice(8, 10));
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const uRes = await client.query(
+      'SELECT id, salary_paise, salary_day, last_salary_month FROM users WHERE id = $1 FOR UPDATE',
+      [userId]
+    );
+    if (uRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    const u = uRes.rows[0];
+    const salaryPaise = u.salary_paise !== null ? Number(u.salary_paise) : 0;
+    const salaryDay = u.salary_day !== null ? Number(u.salary_day) : 0;
+
+    if (salaryPaise <= 0 || salaryDay < 1 || u.last_salary_month === currentMonth) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const [y, m] = currentMonth.split('-').map(Number);
+    const maxDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const clampedDay = Math.min(salaryDay, maxDay);
+
+    if (todayDay < clampedDay) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const salaryDate = `${currentMonth}-${String(clampedDay).padStart(2, '0')}`;
+
+    // Find or create Salary income category
+    let catId = null;
+    const catRes = await client.query(
+      `SELECT id FROM categories
+       WHERE user_id = $1 AND type = 'income' AND LOWER(name) = 'salary'
+       LIMIT 1`,
+      [userId]
+    );
+    if (catRes.rows.length > 0) {
+      catId = catRes.rows[0].id;
+    } else {
+      const insCat = await client.query(
+        `INSERT INTO categories (user_id, name, type, icon, color, is_default)
+         VALUES ($1, 'Salary', 'income', 'briefcase', '#10b981', TRUE)
+         RETURNING id`,
+        [userId]
+      );
+      catId = insCat.rows[0].id;
+    }
+
+    await client.query(
+      `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note)
+       VALUES ($1, 'income', $2, $3::date, $4, 'net_banking', 'Monthly Salary (Auto)')`,
+      [userId, salaryPaise, salaryDate, catId]
+    );
+
+    await client.query(
+      'UPDATE users SET last_salary_month = $1, updated_at = NOW() WHERE id = $2',
+      [currentMonth, userId]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn('ensureAutoSalaryForUser warning:', err.message);
+  } finally {
+    client.release();
+  }
 }
 
 async function requireAuth(req, res, next) {
@@ -338,8 +424,10 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: mapUser(req.user) });
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  await ensureAutoSalaryForUser(req.user.id);
+  const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
+  res.json({ user: mapUser(rows[0] || req.user) });
 });
 
 app.patch('/api/auth/profile', requireAuth, async (req, res) => {
@@ -364,6 +452,26 @@ app.patch('/api/auth/profile', requireAuth, async (req, res) => {
       }
       params.push(budget);
       updates.push(`monthly_budget_paise = $${params.length}`);
+    }
+
+    if (req.body.salaryPaise !== undefined) {
+      const raw = req.body.salaryPaise;
+      const sal = raw === null || raw === '' ? null : Number(raw);
+      if (sal !== null && (!Number.isInteger(sal) || sal <= 0)) {
+        return res.status(400).json({ error: 'Monthly salary must be greater than zero' });
+      }
+      params.push(sal);
+      updates.push(`salary_paise = $${params.length}`);
+    }
+
+    if (req.body.salaryDay !== undefined) {
+      const raw = req.body.salaryDay;
+      const sDay = raw === null || raw === '' ? null : Number(raw);
+      if (sDay !== null && (!Number.isInteger(sDay) || sDay < 1 || sDay > 31)) {
+        return res.status(400).json({ error: 'Salary date must be between 1 and 31' });
+      }
+      params.push(sDay);
+      updates.push(`salary_day = $${params.length}`);
     }
 
     if (req.body.biometricEnabled !== undefined) {
@@ -434,6 +542,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
     const todayParam = isValidIsoDate(String(req.query.today ?? ''))
       ? String(req.query.today)
       : new Date().toISOString().slice(0, 10);
+    await ensureAutoSalaryForUser(req.user.id, todayParam);
     const month = req.query.month ? String(req.query.month) : todayParam.slice(0, 7);
     if (!isValidMonthKey(month)) {
       return res.status(400).json({ error: 'Invalid month format (expected YYYY-MM)' });
@@ -875,6 +984,7 @@ app.get('/api/transactions', requireAuth, async (req, res) => {
 });
 
 app.post('/api/transactions', requireAuth, async (req, res) => {
+  const client = await pool.connect();
   try {
     const payload = parseTransactionPayload(req.body);
     if (!payload) {
@@ -884,9 +994,37 @@ app.post('/api/transactions', requireAuth, async (req, res) => {
     const catErr = await validateCategoryForType(req.user.id, payload.categoryId, payload.type);
     if (catErr) return res.status(catErr.status).json({ error: catErr.error });
 
-    const insertRes = await pool.query(
-      `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note)
-       VALUES ($1, $2, $3, $4::date, $5, $6, $7)
+    const rawGoalId = req.body?.savingsGoalId;
+    const savingsGoalId =
+      rawGoalId !== undefined && rawGoalId !== null && rawGoalId !== ''
+        ? Number(rawGoalId)
+        : null;
+
+    await client.query('BEGIN');
+    if (savingsGoalId !== null) {
+      if (!Number.isInteger(savingsGoalId) || savingsGoalId <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Invalid savings fund selected' });
+      }
+      const goalCheck = await client.query(
+        'SELECT id FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [savingsGoalId, req.user.id]
+      );
+      if (goalCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Savings fund not found' });
+      }
+      await client.query(
+        `UPDATE savings_goals
+         SET current_amount_paise = current_amount_paise + $1, updated_at = NOW()
+         WHERE id = $2 AND user_id = $3`,
+        [payload.amountPaise, savingsGoalId, req.user.id]
+      );
+    }
+
+    const insertRes = await client.query(
+      `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note, savings_goal_id)
+       VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)
        RETURNING id`,
       [
         req.user.id,
@@ -896,13 +1034,18 @@ app.post('/api/transactions', requireAuth, async (req, res) => {
         payload.categoryId,
         payload.paymentMode,
         payload.note,
+        savingsGoalId,
       ]
     );
+    await client.query('COMMIT');
 
     res.status(201).json(await fetchTransactionById(req.user.id, insertRes.rows[0].id));
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('POST /api/transactions error:', err);
     res.status(500).json({ error: 'Failed to create transaction' });
+  } finally {
+    client.release();
   }
 });
 
@@ -948,22 +1091,214 @@ app.patch('/api/transactions/:id', requireAuth, async (req, res) => {
 });
 
 app.delete('/api/transactions/:id', requireAuth, async (req, res) => {
+  const client = await pool.connect();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({ error: 'Invalid transaction id' });
     }
 
-    const delRes = await pool.query(
-      'DELETE FROM transactions WHERE id = $1 AND user_id = $2 RETURNING id',
+    await client.query('BEGIN');
+    const delRes = await client.query(
+      'DELETE FROM transactions WHERE id = $1 AND user_id = $2 RETURNING id, amount_paise, savings_goal_id',
       [id, req.user.id]
     );
-    if (delRes.rowCount === 0) return res.status(404).json({ error: 'Transaction not found' });
+    if (delRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Transaction not found' });
+    }
+    const deleted = delRes.rows[0];
+    if (deleted.savings_goal_id) {
+      await client.query(
+        `UPDATE savings_goals
+         SET current_amount_paise = GREATEST(0, current_amount_paise - $1), updated_at = NOW()
+         WHERE id = $2 AND user_id = $3`,
+        [Number(deleted.amount_paise), deleted.savings_goal_id, req.user.id]
+      );
+    }
+    await client.query('COMMIT');
 
     res.json({ ok: true });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('DELETE /api/transactions/:id error:', err);
     res.status(500).json({ error: 'Failed to delete transaction' });
+  } finally {
+    client.release();
+  }
+});
+
+// Savings Goals & Mutual Funds
+function mapSavingsGoal(row) {
+  const currentAmountPaise = Number(row.current_amount_paise || 0);
+  const targetAmountPaise =
+    row.target_amount_paise !== null && row.target_amount_paise !== undefined
+      ? Number(row.target_amount_paise)
+      : null;
+  const monthlySipPaise =
+    row.monthly_sip_paise !== null && row.monthly_sip_paise !== undefined
+      ? Number(row.monthly_sip_paise)
+      : null;
+  const progressPct =
+    targetAmountPaise && targetAmountPaise > 0
+      ? Math.min(100, Math.round((currentAmountPaise / targetAmountPaise) * 100))
+      : 0;
+  const remainingPaise =
+    targetAmountPaise && targetAmountPaise > 0
+      ? Math.max(0, targetAmountPaise - currentAmountPaise)
+      : 0;
+
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    currentAmountPaise,
+    targetAmountPaise,
+    monthlySipPaise,
+    targetDate: row.target_date ? row.target_date.toISOString().slice(0, 10) : null,
+    note: row.note ?? '',
+    progressPct,
+    remainingPaise,
+    isArchived: Boolean(row.is_archived),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+app.get('/api/savings', requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT * FROM savings_goals
+       WHERE user_id = $1 AND is_archived = FALSE
+       ORDER BY kind ASC, id DESC`,
+      [req.user.id]
+    );
+    res.json(rows.map(mapSavingsGoal));
+  } catch (err) {
+    console.error('GET /api/savings error:', err);
+    res.status(500).json({ error: 'Failed to load savings & funds' });
+  }
+});
+
+app.post('/api/savings', requireAuth, async (req, res) => {
+  try {
+    const name = String(req.body?.name ?? '').trim();
+    const kind = req.body?.kind === 'mutual_fund' ? 'mutual_fund' : 'goal';
+    const currentAmountPaise = Number(req.body?.currentAmountPaise ?? 0);
+    const rawTarget = req.body?.targetAmountPaise;
+    const targetAmountPaise =
+      rawTarget !== undefined && rawTarget !== null && rawTarget !== '' ? Number(rawTarget) : null;
+    const rawSip = req.body?.monthlySipPaise;
+    const monthlySipPaise =
+      rawSip !== undefined && rawSip !== null && rawSip !== '' ? Number(rawSip) : null;
+    const targetDate = isValidIsoDate(String(req.body?.targetDate ?? ''))
+      ? String(req.body.targetDate)
+      : null;
+    const note = String(req.body?.note ?? '').trim().slice(0, 160);
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: 'Fund / goal name must be at least 2 characters' });
+    }
+    if (!Number.isInteger(currentAmountPaise) || currentAmountPaise < 0) {
+      return res.status(400).json({ error: 'Current amount must be ₹0 or greater' });
+    }
+    if (targetAmountPaise !== null && (!Number.isInteger(targetAmountPaise) || targetAmountPaise <= 0)) {
+      return res.status(400).json({ error: 'Target amount must be greater than ₹0' });
+    }
+    if (monthlySipPaise !== null && (!Number.isInteger(monthlySipPaise) || monthlySipPaise <= 0)) {
+      return res.status(400).json({ error: 'Monthly SIP amount must be greater than ₹0' });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO savings_goals (
+         user_id, name, kind, current_amount_paise, target_amount_paise, monthly_sip_paise, target_date, note
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8)
+       RETURNING *`,
+      [req.user.id, name, kind, currentAmountPaise, targetAmountPaise, monthlySipPaise, targetDate, note]
+    );
+    res.status(201).json(mapSavingsGoal(rows[0]));
+  } catch (err) {
+    console.error('POST /api/savings error:', err);
+    res.status(500).json({ error: 'Failed to create savings goal' });
+  }
+});
+
+app.patch('/api/savings/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid savings id' });
+    }
+
+    if (req.body?.action === 'contribute') {
+      const addPaise = Number(req.body?.amountPaise ?? 0);
+      if (!Number.isInteger(addPaise) || addPaise <= 0) {
+        return res.status(400).json({ error: 'Contribution amount must be greater than ₹0' });
+      }
+      const { rows } = await pool.query(
+        `UPDATE savings_goals
+         SET current_amount_paise = current_amount_paise + $1, updated_at = NOW()
+         WHERE id = $2 AND user_id = $3
+         RETURNING *`,
+        [addPaise, id, req.user.id]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: 'Savings fund not found' });
+      return res.json(mapSavingsGoal(rows[0]));
+    }
+
+    const name = String(req.body?.name ?? '').trim();
+    const kind = req.body?.kind === 'mutual_fund' ? 'mutual_fund' : 'goal';
+    const currentAmountPaise = Number(req.body?.currentAmountPaise ?? 0);
+    const rawTarget = req.body?.targetAmountPaise;
+    const targetAmountPaise =
+      rawTarget !== undefined && rawTarget !== null && rawTarget !== '' ? Number(rawTarget) : null;
+    const rawSip = req.body?.monthlySipPaise;
+    const monthlySipPaise =
+      rawSip !== undefined && rawSip !== null && rawSip !== '' ? Number(rawSip) : null;
+    const targetDate = isValidIsoDate(String(req.body?.targetDate ?? ''))
+      ? String(req.body.targetDate)
+      : null;
+    const note = String(req.body?.note ?? '').trim().slice(0, 160);
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: 'Fund / goal name must be at least 2 characters' });
+    }
+    if (!Number.isInteger(currentAmountPaise) || currentAmountPaise < 0) {
+      return res.status(400).json({ error: 'Current amount must be ₹0 or greater' });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE savings_goals
+       SET name = $1, kind = $2, current_amount_paise = $3, target_amount_paise = $4,
+           monthly_sip_paise = $5, target_date = $6::date, note = $7, updated_at = NOW()
+       WHERE id = $8 AND user_id = $9
+       RETURNING *`,
+      [name, kind, currentAmountPaise, targetAmountPaise, monthlySipPaise, targetDate, note, id, req.user.id]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Savings fund not found' });
+    res.json(mapSavingsGoal(rows[0]));
+  } catch (err) {
+    console.error('PATCH /api/savings/:id error:', err);
+    res.status(500).json({ error: 'Failed to update savings fund' });
+  }
+});
+
+app.delete('/api/savings/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid savings id' });
+    }
+    const delRes = await pool.query(
+      'DELETE FROM savings_goals WHERE id = $1 AND user_id = $2 RETURNING id',
+      [id, req.user.id]
+    );
+    if (delRes.rowCount === 0) return res.status(404).json({ error: 'Savings fund not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/savings/:id error:', err);
+    res.status(500).json({ error: 'Failed to delete savings fund' });
   }
 });
 

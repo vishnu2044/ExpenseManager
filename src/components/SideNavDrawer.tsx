@@ -6,6 +6,7 @@ import {
   ListFilter,
   Lock,
   LogOut,
+  PiggyBank,
   Settings,
   Sparkles,
   Tags,
@@ -38,6 +39,7 @@ export function SideNavDrawer({
     { to: '/categories', label: 'Categories', icon: Tags },
     { to: '/reports', label: 'Reports', icon: BarChart3 },
     { to: '/emis', label: 'EMIs', icon: CreditCard },
+    { to: '/savings', label: 'Savings & Funds', icon: PiggyBank },
     { to: '/ai', label: 'AI Assistant', icon: Sparkles, badge: aiSending },
     { to: '/settings', label: 'Settings', icon: Settings },
   ];

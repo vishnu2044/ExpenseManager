@@ -67,6 +67,10 @@ export async function initDb() {
       );
     `);
 
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS salary_paise BIGINT CHECK (salary_paise IS NULL OR salary_paise > 0);`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS salary_day INTEGER CHECK (salary_day IS NULL OR (salary_day >= 1 AND salary_day <= 31));`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_salary_month TEXT;`);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS categories (
         id SERIAL PRIMARY KEY,
@@ -144,6 +148,28 @@ export async function initDb() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_transactions_emi_month ON transactions (emi_id, emi_month);
     `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS savings_goals (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'goal' CHECK (kind IN ('goal', 'mutual_fund')),
+        current_amount_paise BIGINT NOT NULL DEFAULT 0 CHECK (current_amount_paise >= 0),
+        target_amount_paise BIGINT CHECK (target_amount_paise IS NULL OR target_amount_paise > 0),
+        monthly_sip_paise BIGINT CHECK (monthly_sip_paise IS NULL OR monthly_sip_paise > 0),
+        target_date DATE,
+        note TEXT NOT NULL DEFAULT '',
+        is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_savings_user ON savings_goals (user_id, is_archived, id DESC);
+    `);
+
+    await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS savings_goal_id INTEGER REFERENCES savings_goals(id) ON DELETE SET NULL;`);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS ai_daily_usage (

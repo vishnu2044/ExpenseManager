@@ -31,6 +31,12 @@ export function SettingsScreen({
   const [budgetInput, setBudgetInput] = useState(
     user.monthlyBudgetPaise ? paiseToRupeesInput(user.monthlyBudgetPaise) : ''
   );
+  const [salaryInput, setSalaryInput] = useState(
+    user.salaryPaise ? paiseToRupeesInput(user.salaryPaise) : ''
+  );
+  const [salaryDayInput, setSalaryDayInput] = useState(
+    user.salaryDay ? String(user.salaryDay) : ''
+  );
   const [biometricEnabled, setBiometricEnabled] = useState(user.biometricEnabled);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -52,6 +58,8 @@ export function SettingsScreen({
   useEffect(() => {
     setName(user.name);
     setBudgetInput(user.monthlyBudgetPaise ? paiseToRupeesInput(user.monthlyBudgetPaise) : '');
+    setSalaryInput(user.salaryPaise ? paiseToRupeesInput(user.salaryPaise) : '');
+    setSalaryDayInput(user.salaryDay ? String(user.salaryDay) : '');
     setBiometricEnabled(user.biometricEnabled);
     setNewPhone(user.phone);
     isFingerprintAvailable().then(setBiometricAvailable);
@@ -76,15 +84,42 @@ export function SettingsScreen({
       monthlyBudgetPaise = parsed;
     }
 
+    let salaryPaise: number | null = null;
+    if (salaryInput.trim()) {
+      const parsed = parseRupeesToPaise(salaryInput);
+      if (!parsed) {
+        setProfileMsg({ type: 'err', text: 'Enter a valid monthly salary greater than ₹0, or leave blank.' });
+        return;
+      }
+      salaryPaise = parsed;
+    }
+
+    let salaryDay: number | null = null;
+    if (salaryDayInput.trim()) {
+      const d = Number(salaryDayInput);
+      if (!Number.isInteger(d) || d < 1 || d > 31) {
+        setProfileMsg({ type: 'err', text: 'Salary date must be a day between 1 and 31.' });
+        return;
+      }
+      salaryDay = d;
+    }
+
+    if ((salaryPaise && !salaryDay) || (!salaryPaise && salaryDay)) {
+      setProfileMsg({ type: 'err', text: 'Enter both Monthly Salary and Salary Date (or leave both blank).' });
+      return;
+    }
+
     setSavingProfile(true);
     try {
       const { user: updated } = await api.updateProfile({
         name: trimmed,
         monthlyBudgetPaise,
+        salaryPaise,
+        salaryDay,
       });
       authStorage.updateSavedProfile(updated);
       onUpdated(updated);
-      setProfileMsg({ type: 'ok', text: 'Profile & monthly limit saved.' });
+      setProfileMsg({ type: 'ok', text: 'Profile, limit & salary settings saved.' });
     } catch (err) {
       setProfileMsg({
         type: 'err',
@@ -237,6 +272,43 @@ export function SettingsScreen({
             }}
           />
         </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: 8 }}>
+          <div>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+              Monthly Salary (₹)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="input-field"
+              placeholder="Auto-credit income"
+              value={salaryInput}
+              onChange={(e) => {
+                if (/^\d*\.?\d{0,2}$/.test(e.target.value)) setSalaryInput(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+              Salary Day (1–31)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={31}
+              className="input-field"
+              placeholder="e.g. 1"
+              value={salaryDayInput}
+              onChange={(e) => setSalaryDayInput(e.target.value)}
+            />
+          </div>
+        </div>
+        {user.salaryPaise && user.salaryDay && (
+          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            Auto-adds your salary to Income on day {user.salaryDay} of each month.
+          </div>
+        )}
 
         {profileMsg && (
           <div
