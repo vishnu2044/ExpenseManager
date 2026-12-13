@@ -146,6 +146,12 @@ export interface FinancialReportData {
   };
   categoryBreakdown: ReportCategoryBreakdown[];
   subPeriods: ReportSubPeriod[];
+  monthlyTrend?: {
+    month: string;
+    label: string;
+    incomePaise: number;
+    expensePaise: number;
+  }[];
 }
 
 export interface EmiItem {
@@ -238,11 +244,27 @@ export interface AiChatMessage {
 }
 
 export interface AiChatResponse {
-  reply: string;
+  jobId?: number;
+  status?: 'pending' | 'completed' | 'failed';
+  reply?: string;
   provider?: AiProvider;
-  modelUsed: string;
+  modelUsed?: string;
   usage?: AiTokenUsage;
   contextSummary?: string;
+}
+
+export interface AiChatJob {
+  id: number;
+  question: string;
+  reply: string | null;
+  provider: AiProvider;
+  modelUsed: string | null;
+  contextSummary: string | null;
+  status: 'pending' | 'completed' | 'failed';
+  errorMessage: string | null;
+  notified: boolean;
+  createdAt: string;
+  completedAt: string | null;
 }
 
 export interface AiCategorizeResponse {
@@ -279,4 +301,49 @@ export interface SavingsGoalPayload {
   monthlySipPaise?: number | null;
   targetDate?: string | null;
   note?: string;
+}
+
+export interface CategoryBudgetItem {
+  budgetId: number | null;
+  categoryId: number;
+  categoryName: string;
+  categoryIcon: string;
+  categoryColor: string;
+  month: string;
+  limitPaise: number | null;
+  spentPaise: number;
+  pct: number;
+  status: 'unset' | 'ok' | 'warning' | 'over';
+}
+
+export type FriendIouDirection = 'lent' | 'borrowed';
+
+export interface FriendIou {
+  id: number;
+  direction: FriendIouDirection;
+  friendName: string;
+  amountPaise: number;
+  txDate: string;
+  remindAfterDays: number | null;
+  remindOnSalary: boolean;
+  remindDate: string | null;
+  paymentMode: PaymentMode;
+  note: string;
+  isSettled: boolean;
+  settledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FriendIouPayload {
+  direction: FriendIouDirection;
+  friendName: string;
+  amountPaise: number;
+  txDate: string;
+  remindAfterDays?: number | null;
+  remindOnSalary?: boolean;
+  remindDate?: string | null;
+  paymentMode: PaymentMode;
+  note?: string;
+  logTransaction?: boolean;
 }

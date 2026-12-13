@@ -4,18 +4,26 @@ import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { Category, PaymentMode, SavingsGoal, Transaction, TransactionType } from '../types';
 import { api } from '../services/api';
 import {
+  formatINR,
   getTodayIso,
   paiseToRupeesInput,
   parseRupeesToPaise,
   PAYMENT_MODES,
 } from '../utils/format';
+import { sendAppNotification } from '../utils/notifications';
 import { CATEGORY_COLOR_OPTIONS, CategoryIcon } from '../utils/icons';
+import { useLanguage } from '../i18n';
 
 const LAST_PAYMENT_MODE_KEY = 'expense_tracker_last_payment_mode';
 
 const LOCAL_KEYWORD_MAP: { keywords: string[]; category: string; type: TransactionType }[] = [
   { keywords: ['fuel', 'petrol', 'diesel', 'cng', 'ev charge'], category: 'Fuel', type: 'expense' },
-  { keywords: ['lunch', 'dinner', 'breakfast', 'coffee', 'tea', 'cafe', 'pizza', 'burger', 'swiggy', 'zomato', 'food', 'snack', 'restaurant', 'biryani'], category: 'Food', type: 'expense' },
+  { keywords: ['coffee', 'tea', 'cafe', 'starbucks', 'chai'], category: 'Coffee', type: 'expense' },
+  { keywords: ['dog', 'cat', 'pet', 'vet', 'petfood'], category: 'Pets', type: 'expense' },
+  { keywords: ['subscription', 'netflix', 'spotify', 'prime', 'hotstar', 'youtube'], category: 'Subscriptions', type: 'expense' },
+  { keywords: ['book', 'kindle', 'novel', 'course', 'udemy'], category: 'Books', type: 'expense' },
+  { keywords: ['gym', 'fitness', 'yoga', 'protein'], category: 'Fitness', type: 'expense' },
+  { keywords: ['lunch', 'dinner', 'breakfast', 'pizza', 'burger', 'swiggy', 'zomato', 'food', 'snack', 'restaurant', 'biryani'], category: 'Food', type: 'expense' },
   { keywords: ['grocery', 'groceries', 'milk', 'vegetables', 'veggies', 'fruits', 'blinkit', 'zepto', 'bigbasket', 'supermarket', 'mart'], category: 'Groceries', type: 'expense' },
   { keywords: ['electricity', 'water', 'wifi', 'broadband', 'recharge', 'bill', 'rent', 'internet', 'dth', 'mobile'], category: 'Bills', type: 'expense' },
   { keywords: ['dress', 'shirt', 'jeans', 'shoes', 'clothes', 'clothing', 'amazon', 'flipkart', 'myntra', 'shopping', 'mall'], category: 'Shopping', type: 'expense' },
@@ -70,6 +78,7 @@ export function QuickAddSheet({
   onSaved,
   onManageCategories,
 }: QuickAddSheetProps) {
+  const { t } = useLanguage();
   const amountInputRef = useRef<HTMLInputElement>(null);
 
   const [type, setType] = useState<TransactionType>('expense');
@@ -312,6 +321,52 @@ export function QuickAddSheet({
           note,
           savingsGoalId: savingsGoalId ? Number(savingsGoalId) : null,
         });
+
+        // 80% & 100% Budget Threshold Sound Alerts (non-blocking)
+        if (type === 'expense') {
+          const txMonth = date.slice(0, 7);
+          const catIdSnapshot = categoryId!;
+          void Promise.all([
+            api.getBudgets(txMonth).catch(() => null),
+            api.getDashboard(txMonth).catch(() => null),
+          ]).then(([bRes, dash]) => {
+            const matchedBudget = bRes?.budgets.find((b) => b.categoryId === catIdSnapshot);
+            if (matchedBudget && matchedBudget.limitPaise && matchedBudget.pct >= 80) {
+              const tier = matchedBudget.pct >= 100 ? 100 : 80;
+              const key = `expense_tracker_budget_alert_${catIdSnapshot}_${txMonth}_${tier}`;
+              if (!localStorage.getItem(key)) {
+                localStorage.setItem(key, '1');
+                void sendAppNotification({
+                  id: 3000 + catIdSnapshot,
+                  title:
+                    tier === 100
+                      ? `${matchedBudget.categoryName} Budget Reached!`
+                      : `${matchedBudget.categoryName} at ${matchedBudget.pct}%`,
+                  body: `Spent ${formatINR(matchedBudget.spentPaise)} of ${formatINR(matchedBudget.limitPaise)} this month.`,
+                });
+              }
+            }
+            if (dash && dash.safeBasePaise > 0) {
+              const overallPct = Math.round((dash.totalExpensePaise / dash.safeBasePaise) * 100);
+              if (overallPct >= 80) {
+                const tier = overallPct >= 100 ? 100 : 80;
+                const key = `expense_tracker_overall_alert_${txMonth}_${tier}`;
+                if (!localStorage.getItem(key)) {
+                  localStorage.setItem(key, '1');
+                  void sendAppNotification({
+                    id: 4000 + tier,
+                    title:
+                      tier === 100
+                        ? 'Monthly Safe-to-Spend Exceeded!'
+                        : `Monthly Spend at ${overallPct}%`,
+                    body: `Spent ${formatINR(dash.totalExpensePaise)} of ${formatINR(dash.safeBasePaise)} limit.`,
+                  });
+                }
+              }
+            }
+          });
+        }
+
         onSaved();
         if (addAnother) {
           setAmountInput('');
@@ -361,7 +416,7 @@ export function QuickAddSheet({
           }}
         >
           <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-            {editingTransaction ? 'Edit Transaction' : 'Quick Add'}
+            {editingTransaction ? t('editTransaction') : t('quickAdd')}
           </h2>
           <button
             type="button"
@@ -660,7 +715,7 @@ export function QuickAddSheet({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--primary)', fontWeight: 600 }}>
                 <Sparkles size={14} />
                 <span>
-                  New category: <strong>{suggestedNewCategory}</strong>
+                  Best category for this spend: <strong>{suggestedNewCategory}</strong>
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

@@ -8,8 +8,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { AiChatMessage, AiChatScope, AiModelInfo, AiProvider } from '../types';
-import { api } from '../services/api';
+import type { AiChatJob, AiChatMessage, AiChatScope, AiModelInfo, AiProvider } from '../types';
+import { api, authStorage } from '../services/api';
+import { sendAppNotification, watchAiJobInBackground } from '../utils/notifications';
 
 const PROVIDER_STORAGE_KEY = 'expense_tracker_ai_provider';
 
@@ -45,6 +46,23 @@ interface AiChatContextValue {
 }
 
 const AiChatContext = createContext<AiChatContextValue | null>(null);
+
+function jobsToMessages(jobs: AiChatJob[]): AiChatMessage[] {
+  const out: AiChatMessage[] = [];
+  for (const job of jobs) {
+    out.push({ role: 'user', content: job.question });
+    if (job.status === 'completed' && job.reply) {
+      out.push({
+        role: 'assistant',
+        content: job.reply,
+        provider: job.provider,
+        modelUsed: job.modelUsed ?? undefined,
+        contextSummary: job.contextSummary ?? undefined,
+      });
+    }
+  }
+  return out;
+}
 
 export function AiChatProvider({
   userId,
@@ -129,6 +147,90 @@ export function AiChatProvider({
     void loadModels(false);
   }, [loadModels]);
 
+  const pollJobUntilDone = useCallback(
+    async (jobId: number) => {
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const { jobs } = await api.getAiChatJobs();
+          const match = jobs.find((j) => j.id === jobId);
+          if (!match) continue;
+
+          if (match.status === 'completed' && match.reply) {
+            setMessages(jobsToMessages(jobs));
+            setHasUnreadReply(true);
+
+            if (!match.notified) {
+              const snippet =
+                match.reply.length > 140 ? `${match.reply.slice(0, 140)}...` : match.reply;
+              void sendAppNotification({
+                id: 5000 + match.id,
+                title: 'AI Answer Ready',
+                body: snippet,
+              });
+              void api.ackAiChatJobs([match.id]);
+            }
+            void loadModels(false);
+            return;
+          }
+
+          if (match.status === 'failed') {
+            setError(match.errorMessage || 'AI request failed');
+            void loadModels(false);
+            return;
+          }
+        } catch {
+          // keep polling if transient network hiccup
+        }
+      }
+      setError('AI request timed out. Reopen chat to check status.');
+    },
+    [loadModels]
+  );
+
+  // Sync persisted server chat jobs on app open (picks up answers completed while app was closed)
+  useEffect(() => {
+    if (!authStorage.getToken()) return;
+    let active = true;
+    api
+      .getAiChatJobs()
+      .then(({ jobs }) => {
+        if (!active || jobs.length === 0) return;
+        setMessages(jobsToMessages(jobs));
+
+        const unnotifiedCompleted = jobs.filter((j) => j.status === 'completed' && !j.notified);
+        if (unnotifiedCompleted.length > 0) {
+          setHasUnreadReply(true);
+          const latest = unnotifiedCompleted[unnotifiedCompleted.length - 1];
+          const snippet =
+            (latest.reply || '').length > 140
+              ? `${latest.reply!.slice(0, 140)}...`
+              : latest.reply || 'Your AI answer is ready.';
+          void sendAppNotification({
+            id: 5000 + latest.id,
+            title: 'AI Answer Ready',
+            body: snippet,
+          });
+          void api.ackAiChatJobs(unnotifiedCompleted.map((j) => j.id));
+        }
+
+        const pending = jobs.find((j) => j.status === 'pending');
+        if (pending && !sendingRef.current) {
+          sendingRef.current = true;
+          setSending(true);
+          void pollJobUntilDone(pending.id).finally(() => {
+            sendingRef.current = false;
+            setSending(false);
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [userId, pollJobUntilDone]);
+
   const sendMessage = useCallback(
     async (rawContent: string) => {
       const content = rawContent.trim();
@@ -143,6 +245,7 @@ export function AiChatProvider({
       setMessages(nextHistory);
 
       try {
+        const lang = localStorage.getItem('expense_tracker_lang') === 'ml' ? 'ml' : 'en';
         const res = await api.aiChat({
           messages: nextHistory.slice(-6).map((m) => ({
             role: m.role,
@@ -151,13 +254,22 @@ export function AiChatProvider({
           provider,
           scope,
           categoryFilter,
+          language: lang,
+          async: true,
         });
 
+        if (res.status === 'pending' && res.jobId) {
+          void watchAiJobInBackground(res.jobId, authStorage.getToken());
+          await pollJobUntilDone(res.jobId);
+          return;
+        }
+
+        const replyText = res.reply ?? '';
         setMessages((prev) => [
           ...prev,
           {
             role: 'assistant',
-            content: res.reply,
+            content: replyText,
             provider: res.provider ?? provider,
             modelUsed: res.modelUsed,
             usage: res.usage,
@@ -165,6 +277,14 @@ export function AiChatProvider({
           },
         ]);
         setHasUnreadReply(true);
+        if (document.hidden || window.location.pathname !== '/ai') {
+          const snippet = replyText.length > 140 ? `${replyText.slice(0, 140)}...` : replyText;
+          void sendAppNotification({
+            id: 5000 + (res.jobId ?? Date.now() % 10000),
+            title: 'AI Answer Ready',
+            body: snippet,
+          });
+        }
         void loadModels(false);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to get AI response');
@@ -174,7 +294,7 @@ export function AiChatProvider({
         setSending(false);
       }
     },
-    [provider, scope, categoryFilter, loadModels]
+    [provider, scope, categoryFilter, loadModels, pollJobUntilDone]
   );
 
   const markReplyRead = useCallback(() => {
@@ -190,6 +310,7 @@ export function AiChatProvider({
     } catch {
       // ignore
     }
+    void api.clearAiChatJobs().catch(() => {});
   }, [storageKey]);
 
   const sessionTokens = useMemo(() => {

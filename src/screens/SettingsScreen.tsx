@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import {
   ArrowDownLeft,
   ArrowLeft,
+  Bell,
   CalendarClock,
   ChevronRight,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -18,6 +20,13 @@ import {
 import type { DashboardData, UserProfile } from '../types';
 import { api, authStorage } from '../services/api';
 import { authenticateFingerprint, isFingerprintAvailable } from '../utils/biometric';
+import { useLanguage } from '../i18n';
+import {
+  isSoundNotificationsEnabled,
+  requestAppNotificationPermission,
+  sendAppNotification,
+  SOUND_NOTIFY_KEY,
+} from '../utils/notifications';
 import {
   formatINR,
   formatMonthLabel,
@@ -45,6 +54,7 @@ export function SettingsScreen({
   onSignOut,
 }: SettingsScreenProps) {
   const navigate = useNavigate();
+  const { lang, setLang, t } = useLanguage();
   const currentMonth = getCurrentMonthKey();
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(() => {
@@ -64,6 +74,7 @@ export function SettingsScreen({
   const [aiAutoCat, setAiAutoCat] = useState(
     () => localStorage.getItem(AI_AUTOCAT_KEY) !== 'false'
   );
+  const [soundNotify, setSoundNotify] = useState(() => isSoundNotificationsEnabled());
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [busy, setBusy] = useState(false);
@@ -277,6 +288,24 @@ export function SettingsScreen({
     localStorage.setItem(AI_AUTOCAT_KEY, String(next));
   }
 
+  async function handleToggleSoundNotify() {
+    const next = !soundNotify;
+    setSoundNotify(next);
+    localStorage.setItem(SOUND_NOTIFY_KEY, String(next));
+    if (next) {
+      await requestAppNotificationPermission();
+    }
+  }
+
+  async function handleTestNotification() {
+    await sendAppNotification({
+      id: 9999,
+      title: 'ExpenseTracker Reminder',
+      body: 'Sound notifications are active!',
+      force: true,
+    });
+  }
+
   const shortMonthName = formatMonthLabel(currentMonth).split(' ')[0].slice(0, 3);
   const dailySpendLimitPaise = dashboard?.safeToSpendPerDayPaise ?? 0;
   const remainingDays = dashboard?.remainingDaysInMonth ?? 0;
@@ -305,7 +334,7 @@ export function SettingsScreen({
           >
             <ArrowLeft size={16} />
           </button>
-          <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>Profile Settings</h1>
+          <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>{t('profileSettings')}</h1>
         </div>
 
         <span
@@ -318,7 +347,7 @@ export function SettingsScreen({
             color: 'var(--primary)',
           }}
         >
-          Personal
+          {t('personal')}
         </span>
       </div>
 
@@ -391,7 +420,7 @@ export function SettingsScreen({
           }}
         >
           <Pencil size={12} />
-          Edit
+          {t('edit')}
         </button>
       </div>
 
@@ -582,7 +611,71 @@ export function SettingsScreen({
       {/* Preferences */}
       <div className="card" style={{ padding: '6px 14px' }}>
         <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', padding: '8px 0 4px' }}>
-          Preferences
+          {t('preferences')}
+        </div>
+
+        {/* Language Switcher (English / Malayalam) */}
+        <div
+          style={{
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--indigo-soft)', color: 'var(--indigo)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Globe size={16} />
+          </div>
+          <div style={{ flex: 1, minWidth: 130 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t('language')}</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('languageSub')}</div>
+          </div>
+          <div
+            style={{
+              display: 'inline-flex',
+              gap: 4,
+              padding: 3,
+              background: 'var(--surface-muted)',
+              borderRadius: 999,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              style={{
+                border: 'none',
+                borderRadius: 999,
+                padding: '5px 10px',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: lang === 'en' ? 'var(--surface)' : 'transparent',
+                color: lang === 'en' ? 'var(--primary)' : 'var(--text-secondary)',
+                boxShadow: lang === 'en' ? 'var(--shadow-sm)' : 'none',
+              }}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('ml')}
+              style={{
+                border: 'none',
+                borderRadius: 999,
+                padding: '5px 10px',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: lang === 'ml' ? 'var(--surface)' : 'transparent',
+                color: lang === 'ml' ? 'var(--primary)' : 'var(--text-secondary)',
+                boxShadow: lang === 'ml' ? 'var(--shadow-sm)' : 'none',
+              }}
+            >
+              മലയാളം
+            </button>
+          </div>
         </div>
 
         <div
@@ -598,8 +691,8 @@ export function SettingsScreen({
             <Tag size={16} />
           </div>
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700 }}>AI Auto-Categorization</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tag Food, Fuel & Bills automatically</div>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t('aiAutoCat')}</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('aiAutoCatSub')}</div>
           </div>
           <button
             type="button"
@@ -610,6 +703,46 @@ export function SettingsScreen({
           >
             <span className="toggle-thumb" />
           </button>
+        </div>
+
+        {/* Sound Notifications */}
+        <div
+          style={{
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--amber-soft)', color: 'var(--amber)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Bell size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>Sound Notifications</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              EMI & reminder alerts with sound
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="chip"
+              style={{ padding: '4px 9px', fontSize: 11 }}
+              onClick={handleTestNotification}
+            >
+              Test
+            </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundNotify}
+              className={`toggle-switch ${soundNotify ? 'on' : ''}`}
+              onClick={handleToggleSoundNotify}
+            >
+              <span className="toggle-thumb" />
+            </button>
+          </div>
         </div>
 
         <button
@@ -631,8 +764,8 @@ export function SettingsScreen({
             <Sparkles size={16} />
           </div>
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Lock App Now</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Return to PIN / Fingerprint screen</div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>{t('lockAppNow')}</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('lockAppNowSub')}</div>
           </div>
           <ChevronRight size={16} color="var(--text-muted)" />
         </button>
@@ -658,8 +791,8 @@ export function SettingsScreen({
           <LogOut size={16} />
         </div>
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--expense)' }}>Sign Out</div>
-          <div style={{ fontSize: 11, color: '#9f1239' }}>Lock session on this device</div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--expense)' }}>{t('signOut')}</div>
+          <div style={{ fontSize: 11, color: '#9f1239' }}>{t('signOutSub')}</div>
         </div>
         <ChevronRight size={16} color="var(--expense)" />
       </button>

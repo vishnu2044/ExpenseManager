@@ -186,6 +186,65 @@ export async function initDb() {
         PRIMARY KEY (usage_date, provider, model_id)
       );
     `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS ai_chat_jobs (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        reply TEXT,
+        provider TEXT NOT NULL DEFAULT 'gemini',
+        model_used TEXT,
+        context_summary TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'failed')),
+        error_message TEXT,
+        notified BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        completed_at TIMESTAMPTZ
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_ai_chat_jobs_user ON ai_chat_jobs (user_id, id DESC);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS category_budgets (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        limit_paise BIGINT NOT NULL CHECK (limit_paise > 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (user_id, category_id, month)
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_category_budgets_user_month ON category_budgets (user_id, month);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS friend_ious (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        direction TEXT NOT NULL CHECK (direction IN ('lent', 'borrowed')),
+        friend_name TEXT NOT NULL,
+        amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+        tx_date DATE NOT NULL,
+        remind_after_days INTEGER,
+        remind_on_salary BOOLEAN NOT NULL DEFAULT FALSE,
+        remind_date DATE,
+        payment_mode TEXT NOT NULL DEFAULT 'upi' CHECK (payment_mode IN ('upi', 'cash', 'card', 'net_banking')),
+        note TEXT NOT NULL DEFAULT '',
+        is_settled BOOLEAN NOT NULL DEFAULT FALSE,
+        settled_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_friend_ious_user ON friend_ious (user_id, is_settled, id DESC);
+    `);
   } finally {
     client.release();
   }

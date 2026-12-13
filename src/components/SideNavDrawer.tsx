@@ -10,9 +10,12 @@ import {
   Settings,
   Sparkles,
   Tags,
+  Target,
+  Users,
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types';
+import { useLanguage } from '../i18n';
 
 interface SideNavDrawerProps {
   open: boolean;
@@ -31,17 +34,20 @@ export function SideNavDrawer({
   onLock,
   onSignOut,
 }: SideNavDrawerProps) {
+  const { t } = useLanguage();
   if (!open) return null;
 
   const navItems = [
-    { to: '/', label: 'Home', icon: Home, end: true },
-    { to: '/transactions', label: 'Transactions', icon: ListFilter },
-    { to: '/categories', label: 'Categories', icon: Tags },
-    { to: '/reports', label: 'Reports', icon: BarChart3 },
-    { to: '/emis', label: 'EMIs', icon: CreditCard },
-    { to: '/savings', label: 'Savings & Funds', icon: PiggyBank },
-    { to: '/ai', label: 'AI Assistant', icon: Sparkles, badge: aiSending },
-    { to: '/settings', label: 'Settings', icon: Settings },
+    { to: '/', label: t('home'), icon: Home, end: true },
+    { to: '/transactions', label: t('transactions'), icon: ListFilter },
+    { to: '/categories', label: t('categories'), icon: Tags },
+    { to: '/reports', label: t('reports'), icon: BarChart3 },
+    { to: '/emis', label: t('emis'), icon: CreditCard },
+    { to: '/budgets', label: 'Budgets', icon: Target },
+    { to: '/savings', label: t('savingsAndFunds'), icon: PiggyBank },
+    { to: '/friends', label: 'Friends & IOUs', icon: Users },
+    { to: '/ai', label: t('aiAssistant'), icon: Sparkles, badge: aiSending },
+    { to: '/settings', label: t('settings'), icon: Settings },
   ];
 
   return (
@@ -158,7 +164,7 @@ export function SideNavDrawer({
             }}
           >
             <Lock size={16} />
-            Lock App
+            {t('lockApp')}
           </button>
           <button
             type="button"
@@ -170,7 +176,7 @@ export function SideNavDrawer({
             }}
           >
             <LogOut size={16} />
-            Logout
+            {t('logout')}
           </button>
         </div>
       </aside>

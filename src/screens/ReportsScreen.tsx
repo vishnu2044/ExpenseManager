@@ -140,6 +140,137 @@ function SubPeriodBarChart({ report }: { report: FinancialReportData }) {
   );
 }
 
+function CategoryDonutChart({
+  categories,
+  selectedId,
+  onSelect,
+}: {
+  categories: FinancialReportData['categoryBreakdown'];
+  selectedId: number | null;
+  onSelect: (id: number | null) => void;
+}) {
+  const total = categories.reduce((s, c) => s + c.totalPaise, 0);
+  if (total <= 0) return null;
+
+  const size = 148;
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = 52;
+  const circumference = 2 * Math.PI * r;
+
+  let offset = 0;
+  const selected = categories.find((c) => c.categoryId === selectedId) ?? null;
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+      <div style={{ position: 'relative', width: size, height: size }}>
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Category donut breakdown">
+          <g transform={`rotate(-90 ${cx} ${cy})`}>
+            {categories.map((cat) => {
+              const frac = cat.totalPaise / total;
+              const dash = Math.max(2, frac * circumference);
+              const dashArray = `${dash} ${circumference - dash}`;
+              const currentOffset = offset;
+              offset += dash;
+              const isSelected = selectedId === cat.categoryId;
+
+              return (
+                <circle
+                  key={cat.categoryId}
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill="none"
+                  stroke={cat.categoryColor}
+                  strokeWidth={isSelected ? 22 : 18}
+                  strokeDasharray={dashArray}
+                  strokeDashoffset={-currentOffset}
+                  style={{ cursor: 'pointer', transition: 'stroke-width 0.15s ease' }}
+                  onClick={() => onSelect(isSelected ? null : cat.categoryId)}
+                />
+              );
+            })}
+          </g>
+        </svg>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            textAlign: 'center',
+            padding: 18,
+          }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)' }}>
+            {selected ? selected.categoryName : 'Total'}
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--text)' }}>
+            {formatCompactINR(selected ? selected.totalPaise : total)}
+          </div>
+          {selected && (
+            <div style={{ fontSize: 10, fontWeight: 700, color: selected.categoryColor }}>
+              {selected.sharePct}%
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SixMonthTrendChart({
+  trend,
+}: {
+  trend: NonNullable<FinancialReportData['monthlyTrend']>;
+}) {
+  const maxVal = Math.max(10000, ...trend.flatMap((t) => [t.incomePaise, t.expensePaise]));
+  const svgW = 320;
+  const svgH = 120;
+  const padX = 8;
+  const topPad = 14;
+  const bottomPad = 22;
+  const plotH = svgH - topPad - bottomPad;
+  const groupW = (svgW - padX * 2) / Math.max(1, trend.length);
+  const barW = 10;
+
+  return (
+    <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+      {[0, 0.5, 1].map((r) => {
+        const y = topPad + plotH * (1 - r);
+        return (
+          <line
+            key={r}
+            x1={padX}
+            y1={y}
+            x2={svgW - padX}
+            y2={y}
+            stroke="#e2e8f0"
+            strokeDasharray={r === 0 ? undefined : '3 3'}
+          />
+        );
+      })}
+      {trend.map((t, idx) => {
+        const cx = padX + groupW * idx + groupW / 2;
+        const incH = t.incomePaise > 0 ? Math.max(3, (t.incomePaise / maxVal) * plotH) : 1.5;
+        const expH = t.expensePaise > 0 ? Math.max(3, (t.expensePaise / maxVal) * plotH) : 1.5;
+        return (
+          <g key={t.month}>
+            <rect x={cx - barW - 1.5} y={topPad + plotH - incH} width={barW} height={incH} rx={3} fill="#059669" />
+            <rect x={cx + 1.5} y={topPad + plotH - expH} width={barW} height={expH} rx={3} fill="#dc2626" />
+            <text x={cx} y={svgH - 5} textAnchor="middle" fontSize={9.5} fontWeight={600} fill="#475569">
+              {t.label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
   const now = new Date();
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
@@ -147,6 +278,7 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [quarter, setQuarter] = useState(Math.ceil((now.getMonth() + 1) / 3));
   const [breakdownType, setBreakdownType] = useState<TransactionType>('expense');
+  const [selectedSliceId, setSelectedSliceId] = useState<number | null>(null);
 
   const [report, setReport] = useState<FinancialReportData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -522,9 +654,27 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                 No {breakdownType} entries in {report.periodLabel}.
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {categoriesForTab.map((cat) => (
-                  <div key={`${cat.type}-${cat.categoryId}`}>
+              <>
+                <CategoryDonutChart
+                  categories={categoriesForTab}
+                  selectedId={selectedSliceId}
+                  onSelect={setSelectedSliceId}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {categoriesForTab.map((cat) => (
+                    <div
+                      key={`${cat.type}-${cat.categoryId}`}
+                      onClick={() =>
+                        setSelectedSliceId(selectedSliceId === cat.categoryId ? null : cat.categoryId)
+                      }
+                      style={{
+                        cursor: 'pointer',
+                        padding: selectedSliceId === cat.categoryId ? '6px 8px' : 0,
+                        borderRadius: 10,
+                        background:
+                          selectedSliceId === cat.categoryId ? 'var(--surface-muted)' : 'transparent',
+                      }}
+                    >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 5 }}>
                       <div
                         style={{
@@ -569,8 +719,19 @@ export function ReportsScreen({ refreshKey }: ReportsScreenProps) {
                   </div>
                 ))}
               </div>
+              </>
             )}
           </div>
+
+          {/* 6-Month Spending Trend */}
+          {report.monthlyTrend && report.monthlyTrend.length > 0 && (
+            <div className="card" style={{ padding: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+                6-Month Spending Trend
+              </div>
+              <SixMonthTrendChart trend={report.monthlyTrend} />
+            </div>
+          )}
         </>
       )}
     </div>

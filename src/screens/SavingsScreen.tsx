@@ -8,9 +8,16 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { SavingsGoal, SavingsGoalKind } from '../types';
+import type { PaymentMode, SavingsGoal, SavingsGoalKind } from '../types';
 import { api } from '../services/api';
-import { formatINR, paiseToRupeesInput, parseRupeesToPaise } from '../utils/format';
+import {
+  formatINR,
+  getCurrentMonthKey,
+  getTodayIso,
+  paiseToRupeesInput,
+  parseRupeesToPaise,
+  PAYMENT_MODES,
+} from '../utils/format';
 import { CardsSkeleton } from '../components/Skeleton';
 
 interface SavingsScreenProps {
@@ -37,18 +44,25 @@ export function SavingsScreen({ refreshKey, onChanged }: SavingsScreenProps) {
   const [formError, setFormError] = useState('');
 
   // Quick contribute modal
+  const [availableBalancePaise, setAvailableBalancePaise] = useState<number | null>(null);
   const [contribItem, setContribItem] = useState<SavingsGoal | null>(null);
   const [contribInput, setContribInput] = useState('');
+  const [contribDeduct, setContribDeduct] = useState(true);
+  const [contribMode, setContribMode] = useState<PaymentMode>('upi');
   const [contribBusy, setContribBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    api
-      .getSavings()
-      .then((list) => {
-        if (active) setItems(list);
+    Promise.all([
+      api.getSavings(),
+      api.getDashboard(getCurrentMonthKey()).catch(() => null),
+    ])
+      .then(([list, dash]) => {
+        if (!active) return;
+        setItems(list);
+        if (dash) setAvailableBalancePaise(dash.remainingBalancePaise);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load savings & funds');
@@ -158,7 +172,12 @@ export function SavingsScreen({ refreshKey, onChanged }: SavingsScreenProps) {
     if (!addPaise) return;
     setContribBusy(true);
     try {
-      await api.contributeSavings(contribItem.id, addPaise);
+      await api.contributeSavings(contribItem.id, {
+        amountPaise: addPaise,
+        deductFromBalance: contribDeduct,
+        paymentMode: contribMode,
+        date: getTodayIso(),
+      });
       setContribItem(null);
       setContribInput('');
       onChanged();
@@ -569,9 +588,25 @@ export function SavingsScreen({ refreshKey, onChanged }: SavingsScreenProps) {
       {contribItem && (
         <div className="sheet-backdrop" onClick={() => setContribItem(null)}>
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ margin: '0 0 10px', fontSize: 17, fontWeight: 700 }}>
-              Add to {contribItem.name}
-            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+                Add to {contribItem.name}
+              </h2>
+              {availableBalancePaise !== null && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: '4px 9px',
+                    borderRadius: 999,
+                    background: 'var(--sky-soft)',
+                    color: '#0369a1',
+                  }}
+                >
+                  Balance: {formatINR(availableBalancePaise)}
+                </span>
+              )}
+            </div>
             <form onSubmit={handleContribute} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <input
                 type="text"
@@ -584,6 +619,62 @@ export function SavingsScreen({ refreshKey, onChanged }: SavingsScreenProps) {
                 }}
                 autoFocus
               />
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '9px 12px',
+                  borderRadius: 12,
+                  background: 'var(--bg)',
+                  border: '1px solid var(--border)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Deduct from current balance</span>
+                <input
+                  type="checkbox"
+                  checked={contribDeduct}
+                  onChange={(e) => setContribDeduct(e.target.checked)}
+                  style={{ width: 16, height: 16, accentColor: 'var(--primary)' }}
+                />
+              </label>
+
+              {contribDeduct && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+                  {PAYMENT_MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      onClick={() => setContribMode(m.value)}
+                      style={{
+                        padding: '7px 4px',
+                        borderRadius: 9,
+                        border: contribMode === m.value ? '1.5px solid var(--primary)' : '1px solid var(--border)',
+                        background: contribMode === m.value ? 'var(--primary-soft)' : 'var(--surface)',
+                        color: contribMode === m.value ? 'var(--primary)' : 'var(--text-secondary)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {m.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {contribDeduct &&
+                availableBalancePaise !== null &&
+                (parseRupeesToPaise(contribInput) ?? 0) > availableBalancePaise && (
+                  <div style={{ fontSize: 11, color: 'var(--amber)', fontWeight: 600 }}>
+                    Note: This exceeds your current month remaining balance ({formatINR(availableBalancePaise)}).
+                  </div>
+                )}
+
               <div style={{ display: 'flex', gap: 8 }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setContribItem(null)}>
                   Cancel

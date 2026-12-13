@@ -1,5 +1,6 @@
 import type {
   AiCategorizeResponse,
+  AiChatJob,
   AiChatMessage,
   AiChatResponse,
   AiChatScope,
@@ -7,10 +8,13 @@ import type {
   AiProvider,
   AuthResponse,
   Category,
+  CategoryBudgetItem,
   DashboardData,
   EmiItem,
   EmiPayload,
   FinancialReportData,
+  FriendIou,
+  FriendIouPayload,
   PaymentMode,
   ReportPeriod,
   SavingsGoal,
@@ -324,10 +328,29 @@ export const api = {
     provider?: AiProvider;
     scope?: AiChatScope;
     categoryFilter?: string | null;
+    language?: 'en' | 'ml';
+    async?: boolean;
   }): Promise<AiChatResponse> {
     return request<AiChatResponse>('/api/ai/chat', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  getAiChatJobs(): Promise<{ jobs: AiChatJob[] }> {
+    return request<{ jobs: AiChatJob[] }>('/api/ai/chat-jobs');
+  },
+
+  ackAiChatJobs(jobIds: number[]): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/ai/chat-jobs/ack', {
+      method: 'POST',
+      body: JSON.stringify({ jobIds }),
+    });
+  },
+
+  clearAiChatJobs(): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/ai/chat-jobs', {
+      method: 'DELETE',
     });
   },
 
@@ -362,15 +385,86 @@ export const api = {
     });
   },
 
-  contributeSavings(id: number, amountPaise: number): Promise<SavingsGoal> {
+  contributeSavings(
+    id: number,
+    payload: {
+      amountPaise: number;
+      deductFromBalance?: boolean;
+      paymentMode?: PaymentMode;
+      date?: string;
+    }
+  ): Promise<SavingsGoal> {
     return request<SavingsGoal>(`/api/savings/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ action: 'contribute', amountPaise }),
+      body: JSON.stringify({ action: 'contribute', ...payload }),
     });
   },
 
   deleteSavings(id: number): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/savings/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Category Budgets
+  getBudgets(month: string): Promise<{ month: string; budgets: CategoryBudgetItem[] }> {
+    return request<{ month: string; budgets: CategoryBudgetItem[] }>(
+      `/api/budgets?month=${encodeURIComponent(month)}`
+    );
+  },
+
+  saveBudget(payload: {
+    categoryId: number;
+    month: string;
+    limitPaise: number;
+  }): Promise<{ budgetId: number; categoryId: number; month: string; limitPaise: number }> {
+    return request('/api/budgets', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  copyPreviousBudgets(month: string): Promise<{ ok: boolean; copiedCount: number }> {
+    return request('/api/budgets/copy-previous', {
+      method: 'POST',
+      body: JSON.stringify({ month }),
+    });
+  },
+
+  deleteBudget(budgetId: number): Promise<{ ok: boolean }> {
+    return request(`/api/budgets/${budgetId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Friends Lent & Borrowed (IOUs)
+  getFriends(): Promise<{ items: FriendIou[] }> {
+    return request<{ items: FriendIou[] }>('/api/friends');
+  },
+
+  createFriend(payload: FriendIouPayload): Promise<FriendIou> {
+    return request<FriendIou>('/api/friends', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  settleFriend(id: number): Promise<FriendIou> {
+    return request<FriendIou>(`/api/friends/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'settle' }),
+    });
+  },
+
+  unsettleFriend(id: number): Promise<FriendIou> {
+    return request<FriendIou>(`/api/friends/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'unsettle' }),
+    });
+  },
+
+  deleteFriend(id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/friends/${id}`, {
       method: 'DELETE',
     });
   },

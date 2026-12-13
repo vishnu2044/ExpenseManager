@@ -1251,15 +1251,69 @@ app.patch('/api/savings/:id', requireAuth, async (req, res) => {
       if (!Number.isInteger(addPaise) || addPaise <= 0) {
         return res.status(400).json({ error: 'Contribution amount must be greater than ₹0' });
       }
-      const { rows } = await pool.query(
-        `UPDATE savings_goals
-         SET current_amount_paise = current_amount_paise + $1, updated_at = NOW()
-         WHERE id = $2 AND user_id = $3
-         RETURNING *`,
-        [addPaise, id, req.user.id]
-      );
-      if (rows.length === 0) return res.status(404).json({ error: 'Savings fund not found' });
-      return res.json(mapSavingsGoal(rows[0]));
+      const deductFromBalance = req.body?.deductFromBalance !== false;
+      const paymentMode = VALID_MODES.has(String(req.body?.paymentMode ?? ''))
+        ? String(req.body.paymentMode)
+        : 'upi';
+      const dateStr = isValidIsoDate(String(req.body?.date ?? ''))
+        ? String(req.body.date)
+        : new Date().toISOString().slice(0, 10);
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows } = await client.query(
+          `UPDATE savings_goals
+           SET current_amount_paise = current_amount_paise + $1, updated_at = NOW()
+           WHERE id = $2 AND user_id = $3
+           RETURNING *`,
+          [addPaise, id, req.user.id]
+        );
+        if (rows.length === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Savings fund not found' });
+        }
+        const goal = rows[0];
+
+        if (deductFromBalance) {
+          let catId = null;
+          const catRes = await client.query(
+            `SELECT id FROM categories
+             WHERE user_id = $1 AND type = 'expense' AND LOWER(name) IN ('savings', 'investment')
+             ORDER BY id ASC LIMIT 1`,
+            [req.user.id]
+          );
+          if (catRes.rows.length > 0) {
+            catId = catRes.rows[0].id;
+          } else {
+            const insCat = await client.query(
+              `INSERT INTO categories (user_id, name, type, icon, color, is_default)
+               VALUES ($1, 'Savings', 'expense', 'trending-up', '#10b981', FALSE)
+               RETURNING id`,
+              [req.user.id]
+            );
+            catId = insCat.rows[0].id;
+          }
+
+          const txNote =
+            goal.kind === 'mutual_fund'
+              ? `Mutual Fund SIP: ${goal.name}`
+              : `Savings: ${goal.name}`;
+          await client.query(
+            `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note, savings_goal_id)
+             VALUES ($1, 'expense', $2, $3::date, $4, $5, $6, $7)`,
+            [req.user.id, addPaise, dateStr, catId, paymentMode, txNote, id]
+          );
+        }
+
+        await client.query('COMMIT');
+        return res.json(mapSavingsGoal(goal));
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
     }
 
     const name = String(req.body?.name ?? '').trim();
@@ -1314,6 +1368,337 @@ app.delete('/api/savings/:id', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('DELETE /api/savings/:id error:', err);
     res.status(500).json({ error: 'Failed to delete savings fund' });
+  }
+});
+
+// Category Budgets (Phase 2)
+app.get('/api/budgets', requireAuth, async (req, res) => {
+  try {
+    const month = req.query.month ? String(req.query.month) : new Date().toISOString().slice(0, 7);
+    if (!isValidMonthKey(month)) {
+      return res.status(400).json({ error: 'Invalid month format (expected YYYY-MM)' });
+    }
+    const [y, m] = month.split('-').map(Number);
+    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const startDate = `${month}-01`;
+    const endDate = `${month}-${String(days).padStart(2, '0')}`;
+
+    const { rows } = await pool.query(
+      `SELECT
+         c.id AS category_id,
+         c.name AS category_name,
+         c.icon AS category_icon,
+         c.color AS category_color,
+         b.id AS budget_id,
+         b.limit_paise,
+         COALESCE(SUM(t.amount_paise), 0)::bigint AS spent_paise
+       FROM categories c
+       LEFT JOIN category_budgets b
+         ON b.category_id = c.id AND b.user_id = c.user_id AND b.month = $2
+       LEFT JOIN transactions t
+         ON t.category_id = c.id AND t.user_id = c.user_id AND t.type = 'expense'
+        AND t.date >= $3::date AND t.date <= $4::date
+       WHERE c.user_id = $1 AND c.type = 'expense' AND c.is_archived = FALSE
+       GROUP BY c.id, c.name, c.icon, c.color, b.id, b.limit_paise
+       ORDER BY (b.limit_paise IS NULL) ASC, spent_paise DESC, c.name ASC`,
+      [req.user.id, month, startDate, endDate]
+    );
+
+    const budgets = rows.map((r) => {
+      const limitPaise = r.limit_paise !== null && r.limit_paise !== undefined ? Number(r.limit_paise) : null;
+      const spentPaise = Number(r.spent_paise || 0);
+      const pct = limitPaise && limitPaise > 0 ? Math.round((spentPaise / limitPaise) * 100) : 0;
+      const status = !limitPaise ? 'unset' : pct >= 100 ? 'over' : pct >= 80 ? 'warning' : 'ok';
+      return {
+        budgetId: r.budget_id ?? null,
+        categoryId: r.category_id,
+        categoryName: r.category_name,
+        categoryIcon: r.category_icon,
+        categoryColor: r.category_color,
+        month,
+        limitPaise,
+        spentPaise,
+        pct,
+        status,
+      };
+    });
+
+    res.json({ month, budgets });
+  } catch (err) {
+    console.error('GET /api/budgets error:', err);
+    res.status(500).json({ error: 'Failed to load category budgets' });
+  }
+});
+
+app.put('/api/budgets', requireAuth, async (req, res) => {
+  try {
+    const categoryId = Number(req.body?.categoryId);
+    const month = String(req.body?.month ?? new Date().toISOString().slice(0, 7));
+    const limitPaise = Number(req.body?.limitPaise);
+
+    if (!Number.isInteger(categoryId) || categoryId <= 0) {
+      return res.status(400).json({ error: 'Invalid categoryId' });
+    }
+    if (!isValidMonthKey(month)) {
+      return res.status(400).json({ error: 'Invalid month format' });
+    }
+    if (!Number.isInteger(limitPaise) || limitPaise <= 0) {
+      return res.status(400).json({ error: 'Budget limit must be greater than ₹0' });
+    }
+
+    const catErr = await validateCategoryForType(req.user.id, categoryId, 'expense');
+    if (catErr) return res.status(catErr.status).json({ error: catErr.error });
+
+    const { rows } = await pool.query(
+      `INSERT INTO category_budgets (user_id, category_id, month, limit_paise)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, category_id, month)
+       DO UPDATE SET limit_paise = EXCLUDED.limit_paise, updated_at = NOW()
+       RETURNING id, category_id, month, limit_paise`,
+      [req.user.id, categoryId, month, limitPaise]
+    );
+    res.json({
+      budgetId: rows[0].id,
+      categoryId: rows[0].category_id,
+      month: rows[0].month,
+      limitPaise: Number(rows[0].limit_paise),
+    });
+  } catch (err) {
+    console.error('PUT /api/budgets error:', err);
+    res.status(500).json({ error: 'Failed to save category budget' });
+  }
+});
+
+app.post('/api/budgets/copy-previous', requireAuth, async (req, res) => {
+  try {
+    const month = String(req.body?.month ?? new Date().toISOString().slice(0, 7));
+    if (!isValidMonthKey(month)) {
+      return res.status(400).json({ error: 'Invalid month format' });
+    }
+    const prevMonth = getPreviousMonthKey(month);
+
+    const result = await pool.query(
+      `INSERT INTO category_budgets (user_id, category_id, month, limit_paise)
+       SELECT user_id, category_id, $3, limit_paise
+       FROM category_budgets
+       WHERE user_id = $1 AND month = $2
+       ON CONFLICT (user_id, category_id, month) DO NOTHING`,
+      [req.user.id, prevMonth, month]
+    );
+    res.json({ ok: true, copiedCount: result.rowCount || 0 });
+  } catch (err) {
+    console.error('POST /api/budgets/copy-previous error:', err);
+    res.status(500).json({ error: 'Failed to copy previous month budgets' });
+  }
+});
+
+app.delete('/api/budgets/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid budget id' });
+    }
+    await pool.query('DELETE FROM category_budgets WHERE id = $1 AND user_id = $2', [id, req.user.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/budgets/:id error:', err);
+    res.status(500).json({ error: 'Failed to remove category budget' });
+  }
+});
+
+// Friends Lent & Borrowed (IOUs + Reminders)
+function addDaysIso(isoDate, days) {
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function nextSalaryDateOnOrAfter(isoDate, salaryDay) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const daysInThisMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const clampedThis = Math.min(salaryDay, daysInThisMonth);
+  if (d < clampedThis) {
+    return `${y}-${String(m).padStart(2, '0')}-${String(clampedThis).padStart(2, '0')}`;
+  }
+  const nextM = m === 12 ? 1 : m + 1;
+  const nextY = m === 12 ? y + 1 : y;
+  const daysInNext = new Date(Date.UTC(nextY, nextM, 0)).getUTCDate();
+  const clampedNext = Math.min(salaryDay, daysInNext);
+  return `${nextY}-${String(nextM).padStart(2, '0')}-${String(clampedNext).padStart(2, '0')}`;
+}
+
+function mapFriendIou(row) {
+  return {
+    id: row.id,
+    direction: row.direction,
+    friendName: row.friend_name,
+    amountPaise: Number(row.amount_paise),
+    txDate: row.tx_date.toISOString().slice(0, 10),
+    remindAfterDays: row.remind_after_days !== null ? Number(row.remind_after_days) : null,
+    remindOnSalary: Boolean(row.remind_on_salary),
+    remindDate: row.remind_date ? row.remind_date.toISOString().slice(0, 10) : null,
+    paymentMode: row.payment_mode,
+    note: row.note ?? '',
+    isSettled: Boolean(row.is_settled),
+    settledAt: row.settled_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+app.get('/api/friends', requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT * FROM friend_ious
+       WHERE user_id = $1
+       ORDER BY is_settled ASC, remind_date ASC NULLS LAST, id DESC`,
+      [req.user.id]
+    );
+    res.json({ items: rows.map(mapFriendIou) });
+  } catch (err) {
+    console.error('GET /api/friends error:', err);
+    res.status(500).json({ error: 'Failed to load friend entries' });
+  }
+});
+
+app.post('/api/friends', requireAuth, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const direction = req.body?.direction === 'borrowed' ? 'borrowed' : 'lent';
+    const friendName = String(req.body?.friendName ?? '').trim();
+    const amountPaise = Number(req.body?.amountPaise ?? 0);
+    const txDate = isValidIsoDate(String(req.body?.txDate ?? ''))
+      ? String(req.body.txDate)
+      : new Date().toISOString().slice(0, 10);
+    const paymentMode = VALID_MODES.has(String(req.body?.paymentMode ?? ''))
+      ? String(req.body.paymentMode)
+      : 'upi';
+    const note = String(req.body?.note ?? '').trim().slice(0, 160);
+    const logTransaction = Boolean(req.body?.logTransaction);
+
+    const rawDays = req.body?.remindAfterDays;
+    const remindAfterDays =
+      rawDays !== undefined && rawDays !== null && rawDays !== '' ? Number(rawDays) : null;
+    const remindOnSalary = Boolean(req.body?.remindOnSalary);
+    let remindDate = isValidIsoDate(String(req.body?.remindDate ?? ''))
+      ? String(req.body.remindDate)
+      : null;
+
+    if (!friendName || friendName.length < 2) {
+      return res.status(400).json({ error: 'Friend name must be at least 2 characters' });
+    }
+    if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+      return res.status(400).json({ error: 'Amount must be greater than ₹0' });
+    }
+    if (remindAfterDays !== null && (!Number.isInteger(remindAfterDays) || remindAfterDays < 1 || remindAfterDays > 365)) {
+      return res.status(400).json({ error: 'Reminder days must be between 1 and 365' });
+    }
+
+    if (!remindDate) {
+      if (direction === 'lent' && remindAfterDays) {
+        remindDate = addDaysIso(txDate, remindAfterDays);
+      } else if (direction === 'borrowed' && remindOnSalary && req.user.salary_day) {
+        remindDate = nextSalaryDateOnOrAfter(txDate, Number(req.user.salary_day));
+      }
+    }
+
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `INSERT INTO friend_ious (
+         user_id, direction, friend_name, amount_paise, tx_date,
+         remind_after_days, remind_on_salary, remind_date, payment_mode, note
+       )
+       VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8::date, $9, $10)
+       RETURNING *`,
+      [
+        req.user.id,
+        direction,
+        friendName,
+        amountPaise,
+        txDate,
+        remindAfterDays,
+        remindOnSalary,
+        remindDate,
+        paymentMode,
+        note,
+      ]
+    );
+
+    if (logTransaction) {
+      const txType = direction === 'lent' ? 'expense' : 'income';
+      const catRes = await client.query(
+        `SELECT id FROM categories
+         WHERE user_id = $1 AND type = $2 AND is_archived = FALSE
+         ORDER BY (LOWER(name) = 'other') DESC, id ASC
+         LIMIT 1`,
+        [req.user.id, txType]
+      );
+      if (catRes.rows.length > 0) {
+        const txNote =
+          direction === 'lent'
+            ? `Lent to ${friendName}${note ? `: ${note}` : ''}`
+            : `Borrowed from ${friendName}${note ? `: ${note}` : ''}`;
+        await client.query(
+          `INSERT INTO transactions (user_id, type, amount_paise, date, category_id, payment_mode, note)
+           VALUES ($1, $2, $3, $4::date, $5, $6, $7)`,
+          [req.user.id, txType, amountPaise, txDate, catRes.rows[0].id, paymentMode, txNote.slice(0, 120)]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json(mapFriendIou(rows[0]));
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('POST /api/friends error:', err);
+    res.status(500).json({ error: 'Failed to create friend entry' });
+  } finally {
+    client.release();
+  }
+});
+
+app.patch('/api/friends/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid friend entry id' });
+    }
+
+    if (req.body?.action === 'settle' || req.body?.action === 'unsettle') {
+      const settle = req.body.action === 'settle';
+      const { rows } = await pool.query(
+        `UPDATE friend_ious
+         SET is_settled = $1, settled_at = $2, updated_at = NOW()
+         WHERE id = $3 AND user_id = $4
+         RETURNING *`,
+        [settle, settle ? new Date().toISOString() : null, id, req.user.id]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: 'Entry not found' });
+      return res.json(mapFriendIou(rows[0]));
+    }
+
+    return res.status(400).json({ error: 'Unsupported action' });
+  } catch (err) {
+    console.error('PATCH /api/friends/:id error:', err);
+    res.status(500).json({ error: 'Failed to update friend entry' });
+  }
+});
+
+app.delete('/api/friends/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid friend entry id' });
+    }
+    const delRes = await pool.query(
+      'DELETE FROM friend_ious WHERE id = $1 AND user_id = $2 RETURNING id',
+      [id, req.user.id]
+    );
+    if (delRes.rowCount === 0) return res.status(404).json({ error: 'Entry not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/friends/:id error:', err);
+    res.status(500).json({ error: 'Failed to delete friend entry' });
   }
 });
 
@@ -1515,6 +1900,41 @@ app.get('/api/reports', requireAuth, async (req, res) => {
       }
     }
 
+    // Last 6 months trend for Spending Analytics
+    const trendEndDate = win.endDate;
+    const endDt = new Date(`${win.endDate}T00:00:00Z`);
+    const trendStartDt = new Date(Date.UTC(endDt.getUTCFullYear(), endDt.getUTCMonth() - 5, 1));
+    const trendStartDate = `${trendStartDt.getUTCFullYear()}-${String(trendStartDt.getUTCMonth() + 1).padStart(2, '0')}-01`;
+
+    const trendRes = await pool.query(
+      `SELECT
+         TO_CHAR(date, 'YYYY-MM') AS month_key,
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0)::bigint AS income_paise,
+         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0)::bigint AS expense_paise
+       FROM transactions
+       WHERE user_id = $1 AND date >= $2::date AND date <= $3::date
+       GROUP BY TO_CHAR(date, 'YYYY-MM')
+       ORDER BY month_key ASC`,
+      [req.user.id, trendStartDate, trendEndDate]
+    );
+    const trendMap = new Map(
+      trendRes.rows.map((r) => [
+        r.month_key,
+        { incomePaise: Number(r.income_paise), expensePaise: Number(r.expense_paise) },
+      ])
+    );
+    const monthlyTrend = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(Date.UTC(trendStartDt.getUTCFullYear(), trendStartDt.getUTCMonth() + i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const vals = trendMap.get(key) ?? { incomePaise: 0, expensePaise: 0 };
+      monthlyTrend.push({
+        month: key,
+        label: SHORT_MONTHS[d.getUTCMonth()],
+        ...vals,
+      });
+    }
+
     res.json({
       period,
       year,
@@ -1538,6 +1958,7 @@ app.get('/api/reports', requireAuth, async (req, res) => {
       },
       categoryBreakdown,
       subPeriods,
+      monthlyTrend,
     });
   } catch (err) {
     console.error('GET /api/reports error:', err);
@@ -2053,6 +2474,43 @@ async function buildFilteredExpenseContext(userId, latestMessage, options = {}) 
     };
   }
 
+  // 1b. Savings Goals & Mutual Funds intent (Goal & SIP Advisor)
+  if (!pinnedCategory && /\b(saving|savings|goal|goals|tour|fund|funds|sip|sips|mutual)\b/.test(lowerMsg)) {
+    const [goalsRes, totalsRes] = await Promise.all([
+      pool.query(
+        `SELECT name, kind, current_amount_paise, target_amount_paise, monthly_sip_paise, target_date
+         FROM savings_goals
+         WHERE user_id = $1 AND is_archived = FALSE
+         ORDER BY id DESC`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_paise ELSE 0 END), 0) AS income_paise,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END), 0) AS expense_paise
+         FROM transactions
+         WHERE user_id = $1 AND date >= $2 AND date <= $3`,
+        [userId, range.startDate, range.endDate]
+      ),
+    ]);
+    const t = totalsRes.rows[0] || {};
+    const bal = ((Number(t.income_paise || 0) - Number(t.expense_paise || 0)) / 100).toFixed(0);
+    const goalLines = goalsRes.rows.map((g) => {
+      const curr = (Number(g.current_amount_paise || 0) / 100).toFixed(0);
+      const tgt = g.target_amount_paise ? `Target ₹${(Number(g.target_amount_paise) / 100).toFixed(0)}` : 'No target';
+      const sip = g.monthly_sip_paise ? `SIP ₹${(Number(g.monthly_sip_paise) / 100).toFixed(0)}/mo` : '';
+      const dt = g.target_date ? `Due ${g.target_date.toISOString().slice(0, 10)}` : '';
+      return `${g.name} (${g.kind}): Saved/Invested ₹${curr} | ${tgt}${sip ? ` | ${sip}` : ''}${dt ? ` | ${dt}` : ''}`;
+    });
+    return {
+      contextText: [
+        `Current Month (${range.label}) Remaining Balance: ₹${bal}`,
+        goalLines.length > 0 ? `Savings & Mutual Funds:\n${goalLines.join('\n')}` : 'Savings & Mutual Funds: None yet',
+      ].join('\n'),
+      contextSummary: `Filtered: Savings & SIP Advisor`,
+    };
+  }
+
   // 2. Detect category from pinned filter or user message
   const { rows: catRows } = await pool.query(
     `SELECT id, name, type FROM categories WHERE user_id = $1 AND is_archived = FALSE`,
@@ -2240,58 +2698,110 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
 
     const scope = req.body?.includeExpenseContext === false ? 'none' : req.body?.scope || 'auto';
     const categoryFilter = req.body?.categoryFilter || null;
+    const language = req.body?.language === 'ml' ? 'ml' : 'en';
     const latestUserMsg = messages[messages.length - 1].content.trim();
+    const runAsync = Boolean(req.body?.async) && !process.env.VERCEL;
 
-    const { contextText, contextSummary } = await buildFilteredExpenseContext(
-      req.user.id,
-      latestUserMsg,
-      { scope, categoryFilter }
+    const executeAiChat = async () => {
+      const { contextText, contextSummary } = await buildFilteredExpenseContext(
+        req.user.id,
+        latestUserMsg,
+        { scope, categoryFilter }
+      );
+
+      let systemText = [
+        'You are ExpenseTracker AI, a strict personal finance assistant dedicated ONLY to ExpenseTracker.',
+        'Allowed topics: the user\'s expenses, income, categories, budgets, savings goals, mutual funds/SIPs, EMIs, financial reports, budgeting tips, and how to use ExpenseTracker.',
+        'STRICT RULE: If the user asks about ANYTHING outside personal finance or ExpenseTracker (e.g., coding, general knowledge, weather, movies, sports, recipes, politics, jokes, essays, etc.), DO NOT answer it. Politely reply in 1-2 sentences: "I can only help with ExpenseTracker and your personal finance questions (expenses, income, savings, EMIs, and budgets)."',
+        language === 'ml'
+          ? 'IMPORTANT: Reply in clear, natural Malayalam (മലയാളം). Use ₹ for Indian Rupees.'
+          : 'Use ₹ for Indian Rupees. Answer concisely using only the provided filtered data; never invent numbers.',
+      ].join('\n');
+
+      if (contextText) {
+        systemText += `\n\n${contextText}`;
+      }
+
+      let result;
+      if (provider === 'groq') {
+        result = await chatWithGroq({
+          systemText,
+          messages,
+          temperature: 0.25,
+          maxTokens: 512,
+        });
+      } else {
+        const contents = messages.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content.trim() }],
+        }));
+
+        result = await generateWithFallback({
+          systemInstruction: {
+            parts: [{ text: systemText }],
+          },
+          contents,
+          generationConfig: {
+            temperature: 0.25,
+            maxOutputTokens: 512,
+          },
+        });
+      }
+
+      return { ...result, contextSummary };
+    };
+
+    if (runAsync) {
+      const insRes = await pool.query(
+        `INSERT INTO ai_chat_jobs (user_id, question, provider, status)
+         VALUES ($1, $2, $3, 'pending')
+         RETURNING id`,
+        [req.user.id, latestUserMsg, provider]
+      );
+      const jobId = insRes.rows[0].id;
+
+      setImmediate(async () => {
+        try {
+          const out = await executeAiChat();
+          await pool.query(
+            `UPDATE ai_chat_jobs
+             SET status = 'completed', reply = $1, model_used = $2, context_summary = $3, completed_at = NOW()
+             WHERE id = $4`,
+            [out.text, out.modelUsed, out.contextSummary, jobId]
+          );
+        } catch (bgErr) {
+          await pool.query(
+            `UPDATE ai_chat_jobs
+             SET status = 'failed', error_message = $1, completed_at = NOW()
+             WHERE id = $2`,
+            [bgErr instanceof Error ? bgErr.message : 'AI request failed', jobId]
+          );
+        }
+      });
+
+      return res.status(202).json({
+        jobId,
+        status: 'pending',
+        provider,
+      });
+    }
+
+    const out = await executeAiChat();
+    const savedRes = await pool.query(
+      `INSERT INTO ai_chat_jobs (user_id, question, reply, provider, model_used, context_summary, status, notified, completed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'completed', TRUE, NOW())
+       RETURNING id`,
+      [req.user.id, latestUserMsg, out.text, provider, out.modelUsed, out.contextSummary]
     );
 
-    let systemText = [
-      'You are ExpenseTracker AI, a strict personal finance assistant dedicated ONLY to ExpenseTracker.',
-      'Allowed topics: the user\'s expenses, income, categories, budgets, savings goals, mutual funds/SIPs, EMIs, financial reports, budgeting tips, and how to use ExpenseTracker.',
-      'STRICT RULE: If the user asks about ANYTHING outside personal finance or ExpenseTracker (e.g., coding, general knowledge, weather, movies, sports, recipes, politics, jokes, essays, etc.), DO NOT answer it. Politely reply in 1-2 sentences: "I can only help with ExpenseTracker and your personal finance questions (expenses, income, savings, EMIs, and budgets)."',
-      'Use ₹ for Indian Rupees. Answer concisely using only the provided filtered data; never invent numbers.',
-    ].join('\n');
-
-    if (contextText) {
-      systemText += `\n\n${contextText}`;
-    }
-
-    let result;
-    if (provider === 'groq') {
-      result = await chatWithGroq({
-        systemText,
-        messages,
-        temperature: 0.25,
-        maxTokens: 512,
-      });
-    } else {
-      const contents = messages.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content.trim() }],
-      }));
-
-      result = await generateWithFallback({
-        systemInstruction: {
-          parts: [{ text: systemText }],
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.25,
-          maxOutputTokens: 512,
-        },
-      });
-    }
-
     res.json({
-      reply: result.text,
-      modelUsed: result.modelUsed,
+      jobId: savedRes.rows[0].id,
+      reply: out.text,
+      modelUsed: out.modelUsed,
       provider,
-      usage: result.usage,
-      rateLimits: result.rateLimits ?? null,
-      contextSummary,
+      usage: out.usage,
+      rateLimits: out.rateLimits ?? null,
+      contextSummary: out.contextSummary,
     });
   } catch (err) {
     console.error('POST /api/ai/chat error:', err);
@@ -2299,6 +2809,68 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
     res.status(status).json({
       error: err.message || 'Failed to generate AI chat response',
     });
+  }
+});
+
+app.get('/api/ai/chat-jobs', requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, question, reply, provider, model_used, context_summary, status, error_message, notified, created_at, completed_at
+       FROM (
+         SELECT * FROM ai_chat_jobs
+         WHERE user_id = $1
+         ORDER BY id DESC
+         LIMIT 20
+       ) sub
+       ORDER BY id ASC`,
+      [req.user.id]
+    );
+    res.json({
+      jobs: rows.map((r) => ({
+        id: r.id,
+        question: r.question,
+        reply: r.reply,
+        provider: r.provider,
+        modelUsed: r.model_used,
+        contextSummary: r.context_summary,
+        status: r.status,
+        errorMessage: r.error_message,
+        notified: Boolean(r.notified),
+        createdAt: r.created_at,
+        completedAt: r.completed_at,
+      })),
+    });
+  } catch (err) {
+    console.error('GET /api/ai/chat-jobs error:', err);
+    res.status(500).json({ error: 'Failed to load AI chat jobs' });
+  }
+});
+
+app.post('/api/ai/chat-jobs/ack', requireAuth, async (req, res) => {
+  try {
+    const jobIds = Array.isArray(req.body?.jobIds)
+      ? req.body.jobIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    if (jobIds.length > 0) {
+      await pool.query(
+        'UPDATE ai_chat_jobs SET notified = TRUE WHERE user_id = $1 AND id = ANY($2::int[])',
+        [req.user.id, jobIds]
+      );
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('POST /api/ai/chat-jobs/ack error:', err);
+    res.status(500).json({ error: 'Failed to acknowledge AI notifications' });
+  }
+});
+
+app.delete('/api/ai/chat-jobs', requireAuth, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM ai_chat_jobs WHERE user_id = $1', [req.user.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/ai/chat-jobs error:', err);
+    res.status(500).json({ error: 'Failed to clear AI chat history' });
   }
 });
 
@@ -2338,8 +2910,8 @@ app.post('/api/ai/categorize-expense', requireAuth, async (req, res) => {
       '',
       'Return ONLY a JSON object with keys: matchedCategory (string or null), suggestedNewCategory (string or null), confidence (number 0 to 1).',
       'Rules:',
-      '1. If one of the existing categories is a clear, natural match, set matchedCategory to that EXACT existing category name and suggestedNewCategory to null.',
-      '2. Only if NONE of the existing categories fit well (for example, "dress" or "shirt" when only Food/Fuel/Bills/etc. exist, or "Shopping" does not exist; or a distinct niche like "Pets", "Clothing", "Rent", "Coffee", "Subscriptions"), set matchedCategory to null and suggestedNewCategory to a concise 1-2 word Title Case category name.',
+      '1. If one of the existing specific categories (excluding "Other") is a clear, natural match, set matchedCategory to that EXACT existing category name and suggestedNewCategory to null.',
+      '2. NEVER pick "Other" if a more specific 1-2 word category (such as "Coffee", "Clothing", "Pets", "Subscriptions", "Rent", "Fitness", "Books", "Gifts", "Beauty", "Electronics", "Education") fits the spend better than the existing categories — in that case set matchedCategory to null and set suggestedNewCategory to that concise 1-2 word Title Case category name.',
       '3. Set confidence between 0 and 1.',
     ]
       .filter(Boolean)

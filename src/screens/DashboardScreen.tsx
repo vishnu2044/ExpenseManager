@@ -12,6 +12,7 @@ import {
   Plus,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import {
 import { TransactionRow } from '../components/TransactionRow';
 import { DashboardSkeleton } from '../components/Skeleton';
 import { HIDE_BALANCES_KEY } from './SettingsScreen';
+import { useLanguage } from '../i18n';
 
 interface DashboardScreenProps {
   user: UserProfile;
@@ -321,6 +323,7 @@ export function DashboardScreen({
   onOpenProfile,
   onLockApp,
 }: DashboardScreenProps) {
+  const { t } = useLanguage();
   const [month, setMonth] = useState(getCurrentMonthKey());
   const cacheKey = `expense_tracker_dash_${user.id}_${month}`;
   const [data, setData] = useState<DashboardData | null>(() => {
@@ -337,6 +340,34 @@ export function DashboardScreen({
   const [balancesHidden, setBalancesHidden] = useState(
     () => localStorage.getItem(HIDE_BALANCES_KEY) === 'true'
   );
+  const [aiDigest, setAiDigest] = useState<string | null>(null);
+  const [digestBusy, setDigestBusy] = useState(false);
+
+  async function handleAnalyzeMonth() {
+    if (digestBusy) return;
+    setDigestBusy(true);
+    try {
+      const provider = localStorage.getItem('expense_tracker_ai_provider') === 'groq' ? 'groq' : 'gemini';
+      const language = localStorage.getItem('expense_tracker_lang') === 'ml' ? 'ml' : 'en';
+      const res = await api.aiChat({
+        messages: [
+          {
+            role: 'user',
+            content:
+              'Give a 3-bullet spending digest for this month, highlighting any spikes vs last month and 1 quick tip.',
+          },
+        ],
+        provider,
+        scope: 'this_month',
+        language,
+      });
+      if (res.reply) setAiDigest(res.reply);
+    } catch (err) {
+      setAiDigest(err instanceof Error ? err.message : 'Unable to generate AI digest right now.');
+    } finally {
+      setDigestBusy(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -449,7 +480,7 @@ export function DashboardScreen({
             >
               Hi, {user.name}
             </div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>Dashboard</h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>{t('dashboard')}</h1>
           </div>
         </div>
 
@@ -555,7 +586,7 @@ export function DashboardScreen({
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, opacity: 0.9, fontWeight: 600 }}>
             <ShieldCheck size={15} />
             <span>
-              {overLimit ? 'Over Safe-to-Spend' : 'Safe to Spend Left'} ({formatMonthLabel(month)})
+              {overLimit ? t('overSafeToSpend') : t('safeToSpendLeft')} ({formatMonthLabel(month)})
             </span>
           </div>
           <button
@@ -576,7 +607,7 @@ export function DashboardScreen({
             }}
           >
             <SlidersHorizontal size={12} />
-            {data?.monthlyBudgetPaise ? 'Edit Limit' : 'Set Limit'}
+            {data?.monthlyBudgetPaise ? t('editLimit') : t('setLimit')}
           </button>
         </div>
 
@@ -658,7 +689,7 @@ export function DashboardScreen({
       {/* Smart Monthly Overview Grid */}
       <div className="card" style={{ padding: 14 }}>
         <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10, color: 'var(--text-secondary)' }}>
-          Smart Monthly Summary
+          {t('smartMonthlySummary')}
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -666,7 +697,7 @@ export function DashboardScreen({
           <div style={{ padding: 11, borderRadius: 12, background: '#ecfdf5', border: '1px solid #a7f3d0' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                <ArrowDownLeft size={13} color="var(--income)" /> Income
+                <ArrowDownLeft size={13} color="var(--income)" /> {t('income')}
               </span>
               {incomeDelta && (
                 <span
@@ -692,7 +723,7 @@ export function DashboardScreen({
           <div style={{ padding: 11, borderRadius: 12, background: '#fff1f2', border: '1px solid #fecdd3' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                <ArrowUpRight size={13} color="var(--expense)" /> Expenses
+                <ArrowUpRight size={13} color="var(--expense)" /> {t('expenses')}
               </span>
               {expenseDelta && (
                 <span
@@ -717,7 +748,7 @@ export function DashboardScreen({
           {/* Remaining Balance */}
           <div style={{ padding: 11, borderRadius: 12, background: 'var(--sky-soft)', border: '1px solid #bae6fd' }}>
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--sky)' }}>
-              Remaining Balance
+              {t('remainingBalance')}
             </div>
             <div
               style={{
@@ -735,7 +766,7 @@ export function DashboardScreen({
           <div style={{ padding: 11, borderRadius: 12, background: 'var(--violet-soft)', border: '1px solid #ddd6fe' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--violet)' }}>
-                <PiggyBank size={13} color="var(--violet)" /> Savings
+                <PiggyBank size={13} color="var(--violet)" /> {t('savings')}
               </span>
               {data && data.totalIncomePaise > 0 && (
                 <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--violet)' }}>
@@ -768,7 +799,7 @@ export function DashboardScreen({
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: '#92400e' }}>
             <CalendarClock size={15} color="var(--amber)" />
-            Upcoming EMIs & Payments
+            {t('upcomingEmis')}
           </span>
           <span style={{ fontWeight: 700, color: 'var(--text)' }}>
             {formatINR(data?.upcomingPaymentsPaise ?? 0)}{' '}
@@ -852,6 +883,37 @@ export function DashboardScreen({
         </div>
       )}
 
+      {/* One-Tap AI Spending Digest Card */}
+      <div
+        className="card"
+        style={{
+          padding: 14,
+          background: 'linear-gradient(135deg, var(--indigo-soft) 0%, var(--violet-soft) 100%)',
+          border: '1px solid #ddd6fe',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 700, color: 'var(--indigo)' }}>
+            <Sparkles size={15} />
+            <span>AI Monthly Spending Digest</span>
+          </div>
+          <button
+            type="button"
+            className="chip active"
+            style={{ padding: '5px 11px', fontSize: 11, background: 'var(--indigo)', borderColor: 'var(--indigo)' }}
+            onClick={handleAnalyzeMonth}
+            disabled={digestBusy}
+          >
+            {digestBusy ? 'Analyzing...' : aiDigest ? 'Refresh' : 'Analyze My Month'}
+          </button>
+        </div>
+        {aiDigest && (
+          <div style={{ marginTop: 10, fontSize: 12.5, lineHeight: 1.5, color: 'var(--text)', whiteSpace: 'pre-wrap' }}>
+            {aiDigest}
+          </div>
+        )}
+      </div>
+
       {/* Recent Transactions */}
       <div className="card" style={{ overflow: 'hidden' }}>
         <div
@@ -864,7 +926,7 @@ export function DashboardScreen({
           }}
         >
           <span style={{ fontSize: 15, fontWeight: 700 }}>
-            Recent Activity ({data?.transactionCount ?? 0})
+            {t('recentActivity')} ({data?.transactionCount ?? 0})
           </span>
           <Link
             to="/transactions"
@@ -875,7 +937,7 @@ export function DashboardScreen({
               textDecoration: 'none',
             }}
           >
-            View all
+            {t('viewAll')}
           </Link>
         </div>
 

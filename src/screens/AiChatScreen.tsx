@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AiChatScope, AiModelStatus, AiProvider, Category } from '../types';
 import { useAiChat } from '../context/AiChatContext';
+import { useLanguage } from '../i18n';
 
 interface AiChatScreenProps {
   categories: Category[];
@@ -18,7 +19,7 @@ interface AiChatScreenProps {
 
 const STARTER_PROMPTS = [
   'How much did I spend on fuel this month?',
-  'How much for food this month?',
+  'How much should I save monthly for my savings goals?',
   'Summarize my spending this month',
   'How are my EMIs looking?',
 ];
@@ -120,6 +121,7 @@ function FormattedMessage({ text }: { text: string }) {
 }
 
 export function AiChatScreen({ categories }: AiChatScreenProps) {
+  const { t } = useLanguage();
   const {
     provider,
     models,
@@ -181,7 +183,7 @@ export function AiChatScreen({ categories }: AiChatScreenProps) {
           }}
         >
           <Sparkles size={19} color="var(--primary)" />
-          AI Assistant
+          {t('aiAssistant')}
         </h1>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -645,7 +647,7 @@ export function AiChatScreen({ categories }: AiChatScreenProps) {
                       <span />
                       <span />
                     </div>
-                    <span>AI is writing...</span>
+                    <span>{t('aiWriting')}</span>
                   </div>
                   <span style={{ fontSize: 10, color: 'var(--text-muted)', paddingLeft: 4 }}>
                     Working in background — safe to switch tabs

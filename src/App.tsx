@@ -14,7 +14,12 @@ import { EmisScreen } from './screens/EmisScreen';
 import { AiChatScreen } from './screens/AiChatScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SavingsScreen } from './screens/SavingsScreen';
+import { BudgetsScreen } from './screens/BudgetsScreen';
+import { FriendsScreen } from './screens/FriendsScreen';
 import { AiChatProvider, useAiChat } from './context/AiChatContext';
+import { LanguageProvider, useLanguage } from './i18n';
+import { formatINR, getCurrentMonthKey, getTodayIso } from './utils/format';
+import { isSoundNotificationsEnabled, sendAppNotification } from './utils/notifications';
 
 interface AppLayoutProps {
   user: UserProfile;
@@ -27,6 +32,7 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { sending: aiSending, hasUnreadReply, markReplyRead } = useAiChat();
+  const { t } = useLanguage();
   const [categories, setCategories] = useState<Category[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -53,6 +59,100 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
       .then(setSavingsGoals)
       .catch((err) => console.error('Failed to load savings:', err));
   }, []);
+
+  // Trigger sound notifications once per day for due EMIs
+  useEffect(() => {
+    if (!isSoundNotificationsEnabled()) return;
+    const todayIso = getTodayIso();
+    const currentMonth = getCurrentMonthKey();
+    const [y, m, d] = todayIso.split('-').map(Number);
+    const maxDay = new Date(y, m, 0).getDate();
+
+    api
+      .getEmis()
+      .then((emis) => {
+        for (const emi of emis) {
+          if (!emi.isActive || !emi.reminderEnabled) continue;
+          if (emi.lastPaidMonth === currentMonth) continue;
+
+          const dueInMonth = Math.min(emi.dueDay, maxDay);
+          const notifyFromDay = Math.max(1, dueInMonth - emi.reminderDaysBefore);
+          if (d >= notifyFromDay && d <= dueInMonth) {
+            const notifiedKey = `expense_tracker_emi_notified_${emi.id}_${todayIso}`;
+            if (!localStorage.getItem(notifiedKey)) {
+              localStorage.setItem(notifiedKey, '1');
+              void sendAppNotification({
+                id: 1000 + emi.id,
+                title: `EMI Reminder: ${emi.title}`,
+                body: `${formatINR(emi.emiAmountPaise)} due on day ${dueInMonth} this month.`,
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }, [user.id]);
+
+  // Trigger Salary Credited sound notification once per month on payday
+  useEffect(() => {
+    if (!isSoundNotificationsEnabled()) return;
+    const currentMonth = getCurrentMonthKey();
+    if (user.lastSalaryMonth === currentMonth && user.salaryPaise && user.salaryPaise > 0) {
+      const salKey = `expense_tracker_salary_notified_${user.id}_${currentMonth}`;
+      if (!localStorage.getItem(salKey)) {
+        localStorage.setItem(salKey, '1');
+        void sendAppNotification({
+          id: 2000 + user.id,
+          title: 'Salary Credited!',
+          body: `${formatINR(user.salaryPaise)} has been added to your monthly income.`,
+        });
+      }
+    }
+  }, [user.id, user.lastSalaryMonth, user.salaryPaise]);
+
+  // Trigger sound notifications once per day for due Friend Lend / Borrow reminders
+  useEffect(() => {
+    if (!isSoundNotificationsEnabled()) return;
+    const todayIso = getTodayIso();
+    const [y, m, d] = todayIso.split('-').map(Number);
+    const maxDay = new Date(y, m, 0).getDate();
+
+    api
+      .getFriends()
+      .then(({ items }) => {
+        for (const item of items) {
+          if (item.isSettled) continue;
+
+          let shouldNotify = false;
+          if (item.remindDate && todayIso >= item.remindDate) {
+            shouldNotify = true;
+          } else if (item.direction === 'borrowed' && item.remindOnSalary && user.salaryDay) {
+            const salaryDayClamped = Math.min(user.salaryDay, maxDay);
+            if (d >= salaryDayClamped) {
+              shouldNotify = true;
+            }
+          }
+
+          if (shouldNotify) {
+            const key = `expense_tracker_friend_notified_${item.id}_${todayIso}`;
+            if (!localStorage.getItem(key)) {
+              localStorage.setItem(key, '1');
+              const isLent = item.direction === 'lent';
+              void sendAppNotification({
+                id: 6000 + item.id,
+                title: isLent
+                  ? `Collect from ${item.friendName}`
+                  : `Payback Reminder: ${item.friendName}`,
+                body: isLent
+                  ? `Reminder to collect ${formatINR(item.amountPaise)} lent on ${item.txDate}.`
+                  : `Salary day reminder: send ${formatINR(item.amountPaise)} back to ${item.friendName}.`,
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }, [user.id, user.salaryDay]);
 
   useEffect(() => {
     const openFromWidget = (amount?: string) => {
@@ -105,7 +205,7 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
           aria-label="AI is working in background, tap to open chat"
         >
           <span className="ai-pulse-dot" aria-hidden="true" />
-          <span>AI is working in background...</span>
+          <span>{t('aiWorkingBg')}</span>
         </button>
       )}
       {location.pathname !== '/' && (
@@ -143,7 +243,7 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
               {user.name.slice(0, 1).toUpperCase()}
             </span>
             <Menu size={15} color="var(--text-secondary)" />
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>Menu</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>{t('menu')}</span>
           </button>
         </div>
       )}
@@ -186,6 +286,14 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         <Route
           path="/savings"
           element={<SavingsScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
+        />
+        <Route
+          path="/budgets"
+          element={<BudgetsScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
+        />
+        <Route
+          path="/friends"
+          element={<FriendsScreen user={user} refreshKey={refreshKey} onChanged={triggerRefresh} />}
         />
         <Route
           path="/settings"
@@ -256,21 +364,21 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
           className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
         >
           <Home size={20} />
-          <span>Home</span>
+          <span>{t('home')}</span>
         </NavLink>
         <NavLink
           to="/reports"
           className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
         >
           <BarChart3 size={20} />
-          <span>Reports</span>
+          <span>{t('reports')}</span>
         </NavLink>
         <NavLink
           to="/emis"
           className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
         >
           <CreditCard size={20} />
-          <span>EMIs</span>
+          <span>{t('emis')}</span>
         </NavLink>
       </nav>
 
@@ -361,15 +469,17 @@ export default function App() {
   }
 
   return (
-    <BrowserRouter>
-      <AiChatProvider userId={user.id}>
-        <AppLayout
-          user={user}
-          onUserUpdated={setUser}
-          onLock={handleLock}
-          onSignOut={handleSignOut}
-        />
-      </AiChatProvider>
-    </BrowserRouter>
+    <LanguageProvider>
+      <BrowserRouter>
+        <AiChatProvider userId={user.id}>
+          <AppLayout
+            user={user}
+            onUserUpdated={setUser}
+            onLock={handleLock}
+            onSignOut={handleSignOut}
+          />
+        </AiChatProvider>
+      </BrowserRouter>
+    </LanguageProvider>
   );
 }
