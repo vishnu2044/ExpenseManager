@@ -1702,6 +1702,245 @@ app.delete('/api/friends/:id', requireAuth, async (req, res) => {
   }
 });
 
+// Cash & Wallets Management (Account, Purse & Transfers)
+async function ensureDefaultWalletsForUser(userId) {
+  const countRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM wallets WHERE user_id = $1', [userId]);
+  if (countRes.rows[0].cnt > 0) return;
+
+  await pool.query(
+    `INSERT INTO wallets (user_id, name, kind, balance_paise, is_default)
+     VALUES
+       ($1, 'Bank Account', 'bank', 0, TRUE),
+       ($1, 'Purse (Cash)', 'cash', 0, TRUE)
+     ON CONFLICT (user_id, LOWER(name)) DO NOTHING`,
+    [userId]
+  );
+}
+
+function mapWallet(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    balancePaise: Number(row.balance_paise || 0),
+    isDefault: Boolean(row.is_default),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+app.get('/api/wallets', requireAuth, async (req, res) => {
+  try {
+    await ensureDefaultWalletsForUser(req.user.id);
+    const [walletsRes, transfersRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM wallets
+         WHERE user_id = $1
+         ORDER BY is_default DESC, id ASC`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT wt.*, fw.name AS from_wallet_name, tw.name AS to_wallet_name
+         FROM wallet_transfers wt
+         LEFT JOIN wallets fw ON fw.id = wt.from_wallet_id
+         LEFT JOIN wallets tw ON tw.id = wt.to_wallet_id
+         WHERE wt.user_id = $1
+         ORDER BY wt.id DESC
+         LIMIT 25`,
+        [req.user.id]
+      ),
+    ]);
+
+    res.json({
+      wallets: walletsRes.rows.map(mapWallet),
+      transfers: transfersRes.rows.map((r) => ({
+        id: r.id,
+        fromWalletId: r.from_wallet_id,
+        fromWalletName: r.from_wallet_name ?? null,
+        toWalletId: r.to_wallet_id,
+        toWalletName: r.to_wallet_name ?? null,
+        amountPaise: Number(r.amount_paise),
+        action: r.action,
+        txDate: r.tx_date.toISOString().slice(0, 10),
+        note: r.note ?? '',
+        createdAt: r.created_at,
+      })),
+    });
+  } catch (err) {
+    console.error('GET /api/wallets error:', err);
+    res.status(500).json({ error: 'Failed to load wallets' });
+  }
+});
+
+app.post('/api/wallets', requireAuth, async (req, res) => {
+  try {
+    const name = String(req.body?.name ?? '').trim();
+    const kind = ['bank', 'cash', 'card', 'other'].includes(req.body?.kind)
+      ? req.body.kind
+      : 'other';
+    const balancePaise = Number(req.body?.balancePaise ?? 0);
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: 'Wallet name must be at least 2 characters' });
+    }
+    if (!Number.isInteger(balancePaise) || balancePaise < 0) {
+      return res.status(400).json({ error: 'Balance must be ₹0 or greater' });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO wallets (user_id, name, kind, balance_paise, is_default)
+       VALUES ($1, $2, $3, $4, FALSE)
+       RETURNING *`,
+      [req.user.id, name.slice(0, 40), kind, balancePaise]
+    );
+    res.status(201).json(mapWallet(rows[0]));
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'A wallet with this name already exists' });
+    }
+    console.error('POST /api/wallets error:', err);
+    res.status(500).json({ error: 'Failed to create wallet' });
+  }
+});
+
+app.patch('/api/wallets/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid wallet id' });
+    }
+
+    const updates = [];
+    const params = [];
+    if (req.body?.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) return res.status(400).json({ error: 'Wallet name must be at least 2 characters' });
+      params.push(name.slice(0, 40));
+      updates.push(`name = $${params.length}`);
+    }
+    if (req.body?.balancePaise !== undefined) {
+      const balancePaise = Number(req.body.balancePaise);
+      if (!Number.isInteger(balancePaise) || balancePaise < 0) {
+        return res.status(400).json({ error: 'Balance must be ₹0 or greater' });
+      }
+      params.push(balancePaise);
+      updates.push(`balance_paise = $${params.length}`);
+    }
+    if (updates.length === 0) {
+      return res.status(400).json({ error: 'No fields to update' });
+    }
+
+    updates.push('updated_at = NOW()');
+    params.push(id, req.user.id);
+    const { rows } = await pool.query(
+      `UPDATE wallets SET ${updates.join(', ')}
+       WHERE id = $${params.length - 1} AND user_id = $${params.length}
+       RETURNING *`,
+      params
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Wallet not found' });
+    res.json(mapWallet(rows[0]));
+  } catch (err) {
+    console.error('PATCH /api/wallets/:id error:', err);
+    res.status(500).json({ error: 'Failed to update wallet' });
+  }
+});
+
+app.post('/api/wallets/move', requireAuth, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const action = ['withdraw', 'deposit', 'transfer', 'adjust'].includes(req.body?.action)
+      ? req.body.action
+      : 'transfer';
+    const fromWalletId = req.body?.fromWalletId ? Number(req.body.fromWalletId) : null;
+    const toWalletId = req.body?.toWalletId ? Number(req.body.toWalletId) : null;
+    const amountPaise = Number(req.body?.amountPaise ?? 0);
+    const txDate = isValidIsoDate(String(req.body?.txDate ?? ''))
+      ? String(req.body.txDate)
+      : new Date().toISOString().slice(0, 10);
+    const note = String(req.body?.note ?? '').trim().slice(0, 120);
+
+    if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+      return res.status(400).json({ error: 'Amount must be greater than ₹0' });
+    }
+    if (!fromWalletId && !toWalletId) {
+      return res.status(400).json({ error: 'Select a source or destination wallet' });
+    }
+    if (fromWalletId && toWalletId && fromWalletId === toWalletId) {
+      return res.status(400).json({ error: 'Source and destination wallets must be different' });
+    }
+
+    await client.query('BEGIN');
+
+    if (fromWalletId) {
+      const fromRes = await client.query(
+        'SELECT id, balance_paise FROM wallets WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [fromWalletId, req.user.id]
+      );
+      if (fromRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Source wallet not found' });
+      }
+      const nextFrom = Math.max(0, Number(fromRes.rows[0].balance_paise) - amountPaise);
+      await client.query(
+        'UPDATE wallets SET balance_paise = $1, updated_at = NOW() WHERE id = $2',
+        [nextFrom, fromWalletId]
+      );
+    }
+
+    if (toWalletId) {
+      const toRes = await client.query(
+        'SELECT id, balance_paise FROM wallets WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [toWalletId, req.user.id]
+      );
+      if (toRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Destination wallet not found' });
+      }
+      const nextTo = Number(toRes.rows[0].balance_paise) + amountPaise;
+      await client.query(
+        'UPDATE wallets SET balance_paise = $1, updated_at = NOW() WHERE id = $2',
+        [nextTo, toWalletId]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO wallet_transfers (user_id, from_wallet_id, to_wallet_id, amount_paise, action, tx_date, note)
+       VALUES ($1, $2, $3, $4, $5, $6::date, $7)`,
+      [req.user.id, fromWalletId, toWalletId, amountPaise, action, txDate, note]
+    );
+
+    await client.query('COMMIT');
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('POST /api/wallets/move error:', err);
+    res.status(500).json({ error: 'Failed to move funds' });
+  } finally {
+    client.release();
+  }
+});
+
+app.delete('/api/wallets/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid wallet id' });
+    }
+    const delRes = await pool.query(
+      'DELETE FROM wallets WHERE id = $1 AND user_id = $2 AND is_default = FALSE RETURNING id',
+      [id, req.user.id]
+    );
+    if (delRes.rowCount === 0) {
+      return res.status(400).json({ error: 'Cannot delete default wallet or wallet not found' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /api/wallets/:id error:', err);
+    res.status(500).json({ error: 'Failed to delete wallet' });
+  }
+});
+
 // Financial Reports (Monthly, Quarterly, Yearly)
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

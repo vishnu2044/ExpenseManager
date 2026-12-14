@@ -347,3 +347,28 @@ export interface FriendIouPayload {
   note?: string;
   logTransaction?: boolean;
 }
+
+export type WalletKind = 'bank' | 'cash' | 'card' | 'other';
+
+export interface WalletItem {
+  id: number;
+  name: string;
+  kind: WalletKind;
+  balancePaise: number;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WalletTransfer {
+  id: number;
+  fromWalletId: number | null;
+  fromWalletName: string | null;
+  toWalletId: number | null;
+  toWalletName: string | null;
+  amountPaise: number;
+  action: 'withdraw' | 'deposit' | 'transfer' | 'adjust';
+  txDate: string;
+  note: string;
+  createdAt: string;
+}

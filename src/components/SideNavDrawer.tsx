@@ -12,6 +12,7 @@ import {
   Tags,
   Target,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types';
@@ -45,6 +46,7 @@ export function SideNavDrawer({
     { to: '/emis', label: t('emis'), icon: CreditCard },
     { to: '/budgets', label: 'Budgets', icon: Target },
     { to: '/savings', label: t('savingsAndFunds'), icon: PiggyBank },
+    { to: '/wallets', label: 'Cash & Wallets', icon: Wallet },
     { to: '/friends', label: 'Friends & IOUs', icon: Users },
     { to: '/ai', label: t('aiAssistant'), icon: Sparkles, badge: aiSending },
     { to: '/settings', label: t('settings'), icon: Settings },

@@ -16,6 +16,7 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { SavingsScreen } from './screens/SavingsScreen';
 import { BudgetsScreen } from './screens/BudgetsScreen';
 import { FriendsScreen } from './screens/FriendsScreen';
+import { WalletsScreen } from './screens/WalletsScreen';
 import { AiChatProvider, useAiChat } from './context/AiChatContext';
 import { LanguageProvider, useLanguage } from './i18n';
 import { formatINR, getCurrentMonthKey, getTodayIso } from './utils/format';
@@ -294,6 +295,10 @@ function AppLayout({ user, onUserUpdated, onLock, onSignOut }: AppLayoutProps) {
         <Route
           path="/friends"
           element={<FriendsScreen user={user} refreshKey={refreshKey} onChanged={triggerRefresh} />}
+        />
+        <Route
+          path="/wallets"
+          element={<WalletsScreen refreshKey={refreshKey} onChanged={triggerRefresh} />}
         />
         <Route
           path="/settings"

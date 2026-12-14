@@ -24,6 +24,9 @@ import type {
   TransactionListResponse,
   TransactionType,
   UserProfile,
+  WalletItem,
+  WalletKind,
+  WalletTransfer,
 } from '../types';
 import { getTodayIso } from '../utils/format';
 
@@ -465,6 +468,52 @@ export const api = {
 
   deleteFriend(id: number): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/friends/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Cash & Wallets Management
+  getWallets(): Promise<{ wallets: WalletItem[]; transfers: WalletTransfer[] }> {
+    return request<{ wallets: WalletItem[]; transfers: WalletTransfer[] }>('/api/wallets');
+  },
+
+  createWallet(payload: {
+    name: string;
+    kind: WalletKind;
+    balancePaise: number;
+  }): Promise<WalletItem> {
+    return request<WalletItem>('/api/wallets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateWallet(
+    id: number,
+    payload: { name?: string; balancePaise?: number }
+  ): Promise<WalletItem> {
+    return request<WalletItem>(`/api/wallets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  moveWalletFunds(payload: {
+    action: 'withdraw' | 'deposit' | 'transfer' | 'adjust';
+    fromWalletId?: number | null;
+    toWalletId?: number | null;
+    amountPaise: number;
+    txDate?: string;
+    note?: string;
+  }): Promise<{ ok: boolean }> {
+    return request('/api/wallets/move', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWallet(id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/wallets/${id}`, {
       method: 'DELETE',
     });
   },

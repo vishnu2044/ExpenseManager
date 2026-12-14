@@ -75,6 +75,7 @@ export function SettingsScreen({
     () => localStorage.getItem(AI_AUTOCAT_KEY) !== 'false'
   );
   const [soundNotify, setSoundNotify] = useState(() => isSoundNotificationsEnabled());
+  const [testNotifyStatus, setTestNotifyStatus] = useState('');
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [busy, setBusy] = useState(false);
@@ -298,12 +299,15 @@ export function SettingsScreen({
   }
 
   async function handleTestNotification() {
-    await sendAppNotification({
+    setTestNotifyStatus('Sending...');
+    const res = await sendAppNotification({
       id: 9999,
       title: 'ExpenseTracker Reminder',
-      body: 'Sound notifications are active!',
+      body: 'Sound notifications are working!',
       force: true,
     });
+    setTestNotifyStatus(res.shown ? 'Sent!' : 'Blocked (check permission)');
+    setTimeout(() => setTestNotifyStatus(''), 3000);
   }
 
   const shortMonthName = formatMonthLabel(currentMonth).split(' ')[0].slice(0, 3);
@@ -724,26 +728,47 @@ export function SettingsScreen({
               EMI & reminder alerts with sound
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              className="chip"
-              style={{ padding: '4px 9px', fontSize: 11 }}
-              onClick={handleTestNotification}
-            >
-              Test
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={soundNotify}
-              className={`toggle-switch ${soundNotify ? 'on' : ''}`}
-              onClick={handleToggleSoundNotify}
-            >
-              <span className="toggle-thumb" />
-            </button>
-          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={soundNotify}
+            className={`toggle-switch ${soundNotify ? 'on' : ''}`}
+            onClick={handleToggleSoundNotify}
+          >
+            <span className="toggle-thumb" />
+          </button>
         </div>
+
+        {/* Dedicated Test Notification Button */}
+        <button
+          type="button"
+          onClick={handleTestNotification}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            padding: '11px 0',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ width: 34, height: 34, borderRadius: 999, background: 'var(--primary-soft)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Bell size={16} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>Test Notification</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {testNotifyStatus || 'Send a sample alert with sound'}
+            </div>
+          </div>
+          <span className="chip active" style={{ padding: '5px 11px', fontSize: 11 }}>
+            Send Test
+          </span>
+        </button>
 
         <button
           type="button"

@@ -245,6 +245,40 @@ export async function initDb() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_friend_ious_user ON friend_ious (user_id, is_settled, id DESC);
     `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS wallets (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'bank' CHECK (kind IN ('bank', 'cash', 'card', 'other')),
+        balance_paise BIGINT NOT NULL DEFAULT 0,
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_wallets_user_name
+      ON wallets (user_id, LOWER(name));
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS wallet_transfers (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_wallet_id INTEGER REFERENCES wallets(id) ON DELETE SET NULL,
+        to_wallet_id INTEGER REFERENCES wallets(id) ON DELETE SET NULL,
+        amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+        action TEXT NOT NULL CHECK (action IN ('transfer', 'withdraw', 'deposit', 'adjust')),
+        tx_date DATE NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_wallet_transfers_user ON wallet_transfers (user_id, id DESC);
+    `);
   } finally {
     client.release();
   }
